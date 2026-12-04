@@ -113,7 +113,6 @@ async def extract_and_store_reader(session: Session, link: Link) -> Link:
 async def read_link(
     request: Request,
     link_id: int,
-    refresh: int = 0,
     user: User = Depends(get_current_user),
     session: Session = Depends(get_session),
 ):
@@ -124,7 +123,10 @@ async def read_link(
     # Les liens du catalogue de démo portent déjà un contenu lecteur préparé :
     # l'extraction ne se déclenche donc que pour les liens ajoutés par le
     # visiteur, derrière la même garde SSRF qu'en production.
-    if refresh or not link.reader_html:
+    # Plus de `?refresh=1` : un GET forçant une nouvelle extraction se
+    # déclenchait depuis n'importe quel site. Sans contenu, la page réessaie
+    # d'elle-même, ce qui suffit au bouton « Réessayer ».
+    if not link.reader_html:
         link = await extract_and_store_reader(session, link)
     reading_minutes = 0
     if link.reader_html:

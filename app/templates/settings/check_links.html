@@ -62,7 +62,7 @@
       </label>
       <div class="link-body">
         <div class="link-source">
-          <img class="link-favicon" src="{{ link.favicon_url }}" data-hide-on-error="hidden" alt="">
+          {% if link.favicon_url %}<img class="link-favicon" src="{{ link.favicon_url | proxy_img }}" data-hide-on-error="hidden" alt="">{% endif %}
           <span class="link-domain">{{ link.url | domain }}</span>
           {% if link.check_status %}<span class="broken-badge" title="{{ _("HTTP status code") }}">{{ link.check_status }}</span>{% endif %}
         </div>

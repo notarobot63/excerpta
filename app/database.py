@@ -145,6 +145,8 @@ def init_db():
     if "freshrss_item_id" not in cols:
         con.execute("ALTER TABLE links ADD COLUMN freshrss_item_id TEXT")
     user_cols = {r[1] for r in con.execute("PRAGMA table_info(users)").fetchall()}
+    if "oidc_iss" not in user_cols:
+        con.execute("ALTER TABLE users ADD COLUMN oidc_iss TEXT NOT NULL DEFAULT ''")
     if "public_page_title" not in user_cols:
         con.execute("ALTER TABLE users ADD COLUMN public_page_title TEXT NOT NULL DEFAULT 'Liens publics'")
     # Migration groups → folders (ancienne DB)

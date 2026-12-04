@@ -1,3 +1,4 @@
+import logging
 from authlib.integrations.starlette_client import OAuth
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import RedirectResponse
@@ -11,6 +12,8 @@ from ..database import get_session
 from ..models import User
 from ..ratelimit import rate_limit
 from ..utils import unique_public_slug
+
+logger = logging.getLogger("excerpta.oidc")
 
 router = APIRouter()
 
@@ -33,6 +36,16 @@ def _get_client() -> OAuth:
             },
         )
     return _oauth
+
+
+def _bind_issuer(user: User, iss: str) -> bool:
+    """Vrai si le compte appartient à cet émetteur. `sub` n'est unique que chez
+    un même fournisseur : changer d'OIDC_ISSUER ne doit pas ouvrir les comptes
+    dont le `sub` coïncide. Un compte antérieur à la colonne est lié ici."""
+    if not user.oidc_iss:
+        user.oidc_iss = iss
+        return True
+    return user.oidc_iss == iss
 
 
 def _maybe_promote_admin(
@@ -80,6 +93,8 @@ async def oidc_callback(request: Request, session: Session = Depends(get_session
     email_verified = _ev is True or (isinstance(_ev, str) and _ev.lower() == "true")
     if not sub:
         return RedirectResponse(url="/auth/login?error=1", status_code=303)
+    # L'émetteur configuré, contre lequel authlib a validé le jeton.
+    iss = settings.oidc_issuer.rstrip("/")
 
     existing = session.exec(select(User).where(User.oidc_sub == sub)).first()
     is_new = existing is None
@@ -96,6 +111,7 @@ async def oidc_callback(request: Request, session: Session = Depends(get_session
                 raw_key = _sec.token_urlsafe(32)
                 user = User(
                     oidc_sub=sub,
+                    oidc_iss=iss,
                     email=userinfo.get("email", ""),
                     name=userinfo.get("name", "") or userinfo.get("preferred_username", ""),
                     api_key=encrypt(raw_key),
@@ -109,6 +125,11 @@ async def oidc_callback(request: Request, session: Session = Depends(get_session
                 session.refresh(user)
     else:
         user = existing
+
+    if not is_new and not _bind_issuer(user, iss):
+        logger.warning("OIDC login refused for user#%s: issuer %s, account bound to %s",
+                       user.id, iss, user.oidc_iss)
+        return RedirectResponse(url="/auth/login?error=1", status_code=303)
 
     if not is_new:
         user.email = userinfo.get("email", user.email)

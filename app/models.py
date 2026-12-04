@@ -21,6 +21,9 @@ class User(SQLModel, table=True):
     __tablename__ = "users"
     id: Optional[int] = Field(default=None, primary_key=True)
     oidc_sub: str = Field(unique=True, index=True)
+    # Émetteur OIDC du compte, fixé à la première connexion : `sub` n'est unique
+    # que chez un même fournisseur.
+    oidc_iss: str = Field(default="", sa_column_kwargs={"server_default": ""})
     email: str = Field(default="")
     name: str = Field(default="")
     api_key: str = Field(default_factory=lambda: secrets.token_urlsafe(32))

@@ -3,7 +3,7 @@ from typing import List, Optional
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 from sqlalchemy import text
 from sqlmodel import Session, select
 
@@ -240,6 +240,13 @@ async def delete_folder(
     return RedirectResponse(url="/folders", status_code=303)
 
 
+class _ReorderItem(BaseModel):
+    model_config = ConfigDict(strict=True)
+    id: int
+    parent_id: Optional[int] = None
+    sort_order: int = 0
+
+
 @router.post("/folders/reorder")
 async def reorder_folders(
     request: Request,
@@ -247,8 +254,11 @@ async def reorder_folders(
     session: Session = Depends(get_session),
 ):
     """Reçoit [{id, parent_id, sort_order}, ...] et met à jour la position et le parent."""
-    body = await request.json()
-    if not isinstance(body, list):
+    try:
+        body = [_ReorderItem.model_validate(i).model_dump() for i in await request.json()]
+    except (ValueError, TypeError):
+        # Types non validés : un id en chaîne contournait creates_cycle et un
+        # sort_order en chaîne cassait l'affichage de l'arborescence (500).
         raise HTTPException(status_code=400)
     # Le graphe est tenu à jour au fil des items : chaque rattachement est
     # validé contre l'état déjà accepté, ce qui interdit qu'une paire d'entrées

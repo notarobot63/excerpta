@@ -1,3 +1,4 @@
+import ipaddress
 import asyncio
 import time
 from collections import defaultdict
@@ -26,7 +27,16 @@ def _client_ip(request: Request) -> str:
     le client, et une adresse privée forgée ouvrait en plus la lecture de
     X-Real-IP, tout aussi forgeable. Voir le Dockerfile.
     """
-    return request.client.host if request.client else "unknown"
+    host = request.client.host if request.client else "unknown"
+    # En IPv6, un client dispose de tout un /64 : sans regroupement, il changeait
+    # d'adresse à volonté pour repartir avec un quota neuf.
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return host
+    if ip.version == 6 and not ip.ipv4_mapped:
+        return str(ipaddress.ip_network(f"{ip}/64", strict=False))
+    return host
 
 
 def _route_key(request: Request) -> str:

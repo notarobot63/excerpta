@@ -5,10 +5,12 @@ import time
 from collections import OrderedDict
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from sqlalchemy import or_
 from sqlmodel import Session, select
 
 from ...auth import get_current_user
 from ...database import engine as db_engine, get_session
+from ...demo import is_demo_user
 from ...models import Link, User
 from ...ratelimit import rate_limit
 from .net_guard import _TooLarge, _assert_public_url, _read_limited, _safe_stream, _safe_url
@@ -113,11 +115,18 @@ async def proxy_image(
     user: User = Depends(get_current_user),
     session: Session = Depends(get_session),
 ):
-    # Pas besoin de la DB au-delà de l'auth, et cette route est appelée
-    # en rafale (une par vignette de lien) au chargement d'une page.
-    session.close()
     if not _safe_url(url):
         raise HTTPException(status_code=400)
+    # Un visiteur de démo anonyme ne fait passer par le serveur que les images
+    # de ses propres liens, pas n'importe quelle URL publique.
+    if is_demo_user(user) and not session.exec(
+        select(Link.id).where(Link.user_id == user.id,
+                              or_(Link.favicon_url == url, Link.thumbnail_url == url)).limit(1)
+    ).first():
+        raise HTTPException(status_code=404)
+    # Pas besoin de la DB au-delà, et cette route est appelée en rafale
+    # (une par vignette de lien) au chargement d'une page.
+    session.close()
     etag = hashlib.md5(url.encode()).hexdigest()
     if request.headers.get("if-none-match") == etag:
         return Response(status_code=304)

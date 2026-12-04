@@ -24,7 +24,11 @@ def _get_public_owner(session: Session, slug: str) -> User:
     owner = session.exec(
         select(User).where(User.public_slug == slug, User.is_active == True)
     ).first()
-    if not owner:
+    # Sans lien public, la page n'existe pas : sinon /u/<nom> révélait à un
+    # anonyme l'existence de tout compte (chaque compte OIDC a un slug).
+    if not owner or not session.exec(
+        select(Link.id).where(Link.user_id == owner.id, Link.is_public == True).limit(1)  # noqa: E712
+    ).first():
         raise HTTPException(status_code=404, detail="Public page not found")
     return owner
 

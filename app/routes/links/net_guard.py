@@ -343,6 +343,13 @@ async def _safe_stream(method: str, url: str, same_host_only: bool = False, **kw
             if not location:
                 yield resp
                 return
+            status = resp.status_code
+        # Comme un navigateur (RFC 9110) : 303, et 301/302 sur un POST, se
+        # suivent en GET sans corps. Seuls 307/308 rejouent méthode et corps.
+        if status == 303 or (status in (301, 302) and method.upper() == "POST"):
+            if method.upper() != "HEAD":
+                method = "GET"
+            kwargs = {k: v for k, v in kwargs.items() if k not in ("data", "json", "content", "files")}
         remaining -= 1
         if remaining < 0:
             raise _UnsafeRedirect("trop de redirections")
