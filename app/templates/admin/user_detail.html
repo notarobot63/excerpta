@@ -33,11 +33,6 @@
   <hr style="border:none;border-top:1px solid var(--border);margin:1.5rem 0;">
 
   <h3 style="font-size:0.9rem;font-weight:600;color:var(--text-muted);margin:0 0 0.75rem;">{{ _("API key") }}</h3>
-  <div style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;">
-    <code id="apikey-display" style="font-size:0.78rem;background:var(--bg-alt);border:1px solid var(--border);padding:0.3rem 0.5rem;border-radius:4px;word-break:break-all;">{{ target.api_key[:8] }}…</code>
-    <button class="btn btn-ghost btn-sm" id="reveal-apikey-btn" data-reveal="apikey-display" data-value="{{ target.api_key }}">{{ _("Reveal") }}</button>
-    <button class="btn btn-ghost btn-sm" id="copy-apikey-btn" data-value="{{ target.api_key }}">{{ _("Copy") }}</button>
-  </div>
   <form action="/admin/users/{{ target.id }}/regen-key" method="post" style="margin-top:0.5rem;"
         data-confirm="{{ _("Regenerate the API key? The current one will stop working.") }}">
     {{ csrf_input(request) }}

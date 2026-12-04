@@ -60,7 +60,11 @@ async def set_language(
     user_id = request.session.get("user_id")
     if user_id:
         user = session.get(User, user_id)
-        if user:
+        # Mêmes contrôles que get_current_user : un cookie révoqué ou d'un
+        # compte désactivé ne doit plus rien écrire en base.
+        if (user and user.is_active
+                and request.session.get("session_version") == user.session_version
+                and request.session.get("sub") == user.oidc_sub):
             user.language = chosen
             session.add(user)
             session.commit()

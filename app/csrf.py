@@ -12,6 +12,11 @@ def _get_or_create_token(request: Request) -> str:
     return token
 
 
+def _same(given: str, expected: str) -> bool:
+    # En octets : compare_digest lève TypeError sur une chaîne non ASCII (500 au lieu de 403).
+    return secrets.compare_digest(given.encode(), expected.encode())
+
+
 async def csrf_protect(request: Request) -> None:
     if request.method not in ("POST", "PUT", "PATCH", "DELETE"):
         return
@@ -22,10 +27,10 @@ async def csrf_protect(request: Request) -> None:
         raise HTTPException(status_code=403, detail="CSRF token missing")
     # Accepter le token via header (requêtes JSON/AJAX same-origin)
     header_token = request.headers.get("X-CSRF-Token", "")
-    if header_token and secrets.compare_digest(header_token, expected):
+    if header_token and _same(header_token, expected):
         return
     form = await request.form()
-    if not secrets.compare_digest(str(form.get("csrf_token", "")), expected):
+    if not _same(str(form.get("csrf_token", "")), expected):
         raise HTTPException(status_code=403, detail="Invalid CSRF token")
 
 

@@ -190,7 +190,12 @@ def visiteur(engine, demo_mode):
     page = client.get("/demo")
     assert page.status_code == 200
     client.csrf = re.search(r'name="csrf_token" value="([^"]+)"', page.text).group(1)
-    assert client.post("/demo/start", data={"csrf_token": client.csrf}).status_code == 200
+    entree = client.post("/demo/start", data={"csrf_token": client.csrf})
+    assert entree.status_code == 200
+    # La session est neuve après l'entrée : le jeton CSRF d'avant ne vaut plus.
+    nouveau = re.search(r'name="csrf_token" value="([^"]+)"', entree.text).group(1)
+    assert nouveau != client.csrf
+    client.csrf = nouveau
     yield client
     app.dependency_overrides.clear()
 
@@ -393,3 +398,17 @@ def test_la_creation_de_dossiers_est_bornee_en_demo(visiteur, monkeypatch):
     ]
     assert 429 not in codes[:60]
     assert codes[60] == 429
+
+
+def test_changement_de_langue_ignore_une_session_revoquee(engine, visiteur):
+    """Un cookie révoqué (session_version changée) ne doit plus rien écrire en base."""
+    with Session(engine) as s:
+        user = s.exec(select(User).where(User.oidc_sub.startswith("demo"))).first()
+        langue_avant = user.language
+        user.session_version += 1
+        s.add(user)
+        s.commit()
+        uid = user.id
+    visiteur.get("/lang/en" if langue_avant != "en" else "/lang/fr", follow_redirects=False)
+    with Session(engine) as s:
+        assert s.get(User, uid).language == langue_avant

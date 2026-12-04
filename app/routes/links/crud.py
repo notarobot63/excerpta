@@ -49,7 +49,9 @@ def _fts_escape(q: str) -> str:
     words = re.findall(r"\w+", q)
     if not words:
         return ""
-    return " ".join(f"{w}*" for w in words)
+    # Entre guillemets : sinon AND, OR, NOT ou NEAR sont pris pour des opérateurs
+    # FTS5, la requête échoue et retombe sur le LIKE.
+    return " ".join(f'"{w}"*' for w in words)
 
 
 # ─── List ────────────────────────────────────────────────────────────────────

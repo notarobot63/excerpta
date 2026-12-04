@@ -219,5 +219,10 @@ async def delete_user(
     session.execute(text("DELETE FROM feed_import_configs WHERE user_id=:id"), {"id": uid})
     session.execute(text("DELETE FROM users       WHERE id=:id"), {"id": uid})
     session.commit()
+    # État en mémoire indexé par users.id : un compte qui réutiliserait cet id
+    # verrait sinon la progression de l'ancien et ses propres tâches bloquées.
+    from .settings import _archive_running, _check_jobs
+    _check_jobs.pop(uid, None)
+    _archive_running.discard(uid)
     _log.warning("admin#%s deleted user#%s (%s) and all their data", admin.id, uid, target_name)
     return RedirectResponse(url="/admin/users", status_code=303)

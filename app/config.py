@@ -95,5 +95,17 @@ class Settings(BaseSettings):
             )
         return self
 
+    @model_validator(mode="after")
+    def warn_on_unverified_admin_email(self) -> "Settings":
+        if self.admin_email and not self.require_verified_email:
+            logger.warning(
+                "REQUIRE_VERIFIED_EMAIL=false: any identity provider account that "
+                "declares ADMIN_EMAIL becomes administrator at login, even if the "
+                "provider never verified that address. ADMIN_EMAIL also restores "
+                "admin rights at every login, overriding a demotion made in the "
+                "admin panel."
+            )
+        return self
+
 
 settings = Settings()

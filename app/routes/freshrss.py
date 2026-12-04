@@ -157,7 +157,8 @@ async def _greader_starred(base_url: str, auth: str) -> list[dict]:
 def _extract_url(item: dict) -> str | None:
     for src in (item.get("canonical") or []) + (item.get("alternate") or []):
         href = src.get("href", "")
-        if href.startswith("http"):
+        # Même filtre qu'à la saisie d'un lien : pas d'hôte privé ni de schéma exotique.
+        if _safe_url(href):
             return href
     return None
 

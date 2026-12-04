@@ -229,8 +229,8 @@ async def delete_folder(
         session.execute(text("DELETE FROM links WHERE folder_id = :id AND user_id = :uid"),
                         {"id": folder_id, "uid": user.id})
     else:
-        session.execute(text("UPDATE links SET folder_id = NULL WHERE folder_id = :id"),
-                        {"id": folder_id})
+        session.execute(text("UPDATE links SET folder_id = NULL WHERE folder_id = :id AND user_id = :uid"),
+                        {"id": folder_id, "uid": user.id})
     # Les sous-dossiers remontent à la racine
     session.execute(text("UPDATE folders SET parent_id = NULL WHERE parent_id = :id"),
                     {"id": folder_id})

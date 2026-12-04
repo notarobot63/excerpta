@@ -46,10 +46,10 @@
 
   {% if all_tags %}
   <div style="display:flex; gap:0.4rem; flex-wrap:wrap; margin-bottom:1rem;">
-    <a href="{{ base_path }}{% if q %}?q={{ q }}{% endif %}"
+    <a href="{{ base_path }}{% if q %}?q={{ q|urlencode }}{% endif %}"
        class="tag" style="{% if not current_tag %}opacity:1{% else %}opacity:0.5{% endif %}">{{ _("All") }}</a>
     {% for t in all_tags %}
-    <a href="{{ base_path }}?tag={{ t|urlencode }}{% if q %}&q={{ q }}{% endif %}"
+    <a href="{{ base_path }}?tag={{ t|urlencode }}{% if q %}&q={{ q|urlencode }}{% endif %}"
        class="tag" style="{% if current_tag == t %}outline:2px solid var(--tag-text){% endif %}">{{ t }}</a>
     {% endfor %}
   </div>

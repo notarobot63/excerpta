@@ -24,7 +24,7 @@ from ..models import FeedImportConfig, Folder, Link, User
 from ..ratelimit import rate_limit
 from ..templates_cfg import templates
 from ..utils import sidebar_data
-from .links import _assert_public_url, _UnsafeRedirect, refresh_links_meta, safe_request
+from .links import _assert_public_url, _safe_url, _UnsafeRedirect, refresh_links_meta, safe_request
 from .links.constants import MAX_DESC_LEN, MAX_TITLE_LEN
 
 logger = logging.getLogger("excerpta.feed_import")
@@ -103,7 +103,7 @@ def parse_feed(body: bytes) -> list[dict]:
                 "description": _html_text(_text(item.find(f"{ns}description"))),
                 "published": _parse_date(item.findtext("pubDate") or item.findtext(f"{_DC}date")),
             })
-    return [e for e in entries if e["url"].startswith("http")][:_MAX_ENTRIES]
+    return [e for e in entries if _safe_url(e["url"])][:_MAX_ENTRIES]
 
 
 async def _fetch_feed(url: str) -> list[dict]:

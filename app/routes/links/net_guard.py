@@ -105,9 +105,15 @@ def _dns_cache_store(hostname: str, expiry: float, result: bool, now: float) -> 
     _dns_cache[hostname] = (expiry, result)
 
 
+_DNS_TIMEOUT = 10.0
+
+
 async def _getaddrinfo(hostname: str):
     loop = asyncio.get_running_loop()
-    return await loop.run_in_executor(None, socket.getaddrinfo, hostname, None)
+    # Une zone DNS lente ne doit pas faire attendre l'appelant indéfiniment.
+    # TimeoutError hérite d'OSError : les appelants la traitent déjà comme un échec.
+    return await asyncio.wait_for(
+        loop.run_in_executor(None, socket.getaddrinfo, hostname, None), _DNS_TIMEOUT)
 
 _PRIVATE_NETS = [
     ipaddress.ip_network("10.0.0.0/8"),

@@ -299,8 +299,8 @@ async def purge_freshrss(
         if folder:
             session.execute(
                 text("DELETE FROM link_tags WHERE link_id IN "
-                     "(SELECT id FROM links WHERE folder_id = :fid)"),
-                {"fid": folder.id},
+                     "(SELECT id FROM links WHERE folder_id = :fid AND user_id = :uid)"),
+                {"fid": folder.id, "uid": user.id},
             )
             session.execute(
                 text("DELETE FROM links WHERE user_id = :uid AND folder_id = :fid"),
@@ -439,7 +439,7 @@ async def _run_check_background(user_id: int) -> None:
             async with sem:
                 with Session(db_engine) as s:
                     lk = s.get(Link, lid)
-                    url = lk.url if lk else None
+                    url = lk.url if lk and lk.user_id == user_id else None
                 if url:
                     try:
                         result = await asyncio.wait_for(_check_url(url), timeout=_CHECK_TIMEOUT)
@@ -447,7 +447,8 @@ async def _run_check_background(user_id: int) -> None:
                         result = {"status": None, "broken": True, "error": "timeout"}
                     with Session(db_engine) as s:
                         lk2 = s.get(Link, lid)
-                        if lk2:
+                        # Lien supprimé puis id réattribué à un autre compte.
+                        if lk2 and lk2.user_id == user_id and lk2.url == url:
                             lk2.is_broken = result["broken"]
                             lk2.check_status = result["status"]
                             lk2.last_checked_at = datetime.now(timezone.utc).replace(tzinfo=None)

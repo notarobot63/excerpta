@@ -37,7 +37,7 @@ from sqlmodel import Session, select
 
 from .auth import get_current_user
 from .config import settings
-from .models import Folder, Link, LinkTagLink, Tag, User
+from .models import FeedImportConfig, Folder, FreshRSSConfig, Link, LinkTagLink, Tag, User
 from .ratelimit import rate_limit
 from .utils import refresh_link_fts
 
@@ -428,6 +428,11 @@ def _delete_demo_user(session: Session, user: User) -> None:
         session.delete(link)
     session.flush()
 
+    # Inaccessible en démo aujourd'hui, mais une config orpheline (jeton chiffré)
+    # resterait synchronisée par la boucle FreshRSS si ça changeait.
+    for model in (FreshRSSConfig, FeedImportConfig):
+        for cfg in session.exec(select(model).where(model.user_id == user.id)).all():
+            session.delete(cfg)
     for tag in session.exec(select(Tag).where(Tag.user_id == user.id)).all():
         session.delete(tag)
     for folder in session.exec(select(Folder).where(Folder.user_id == user.id)).all():

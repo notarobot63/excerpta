@@ -1,4 +1,5 @@
 """Vue lecteur : extraction de contenu lisible (Readability) + sanitisation (nh3)."""
+import asyncio
 import re
 from datetime import datetime, timezone
 from typing import Optional
@@ -15,6 +16,7 @@ from ...database import get_session
 from ...models import Link, User
 from ...ratelimit import rate_limit
 from ...templates_cfg import templates
+from .enrichment import _parse_sem
 from .net_guard import _MAX_HTML_BYTES, _TooLarge, _assert_public_url, _read_limited, _safe_stream, decode_html
 
 router = APIRouter()
@@ -55,6 +57,13 @@ async def _extract_reader(url: str) -> Optional[dict]:
     except Exception:
         return None
 
+    # Hors de la boucle d'événements, comme l'analyse des métadonnées :
+    # readability sur 5 Mio bloquait toute l'instance (audit 11-06).
+    async with _parse_sem:
+        return await asyncio.to_thread(_parse_reader, html, final_url)
+
+
+def _parse_reader(html: str, final_url: str) -> Optional[dict]:
     try:
         # `url` fait résoudre les liens et images relatifs contre la page
         # d'origine (après redirections). Sans lui, `src="/img/a.png"` restait
