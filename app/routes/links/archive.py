@@ -20,15 +20,17 @@ logger = logging.getLogger("excerpta.links.archive")
 router = APIRouter()
 
 
-async def _wayback_archive(link_id: int) -> None:
+async def _wayback_archive(link_id: int, user_id: int) -> None:
     """Archive l'URL d'un lien sur Wayback Machine et trace l'issue.
 
     Conçue pour tourner en tâche de fond (ouvre sa propre session). Met à jour
     archive_status = ok|failed (jamais d'échec silencieux) + archived_url/at.
     """
+    # Le propriétaire est revérifié : SQLite réattribue l'id d'un lien supprimé,
+    # la tâche publierait sinon l'URL d'un autre utilisateur (audit 11-06, constat 6).
     with Session(db_engine) as db:
         link = db.get(Link, link_id)
-        if not link:
+        if not link or link.user_id != user_id:
             return
         url = link.url
 
@@ -57,7 +59,7 @@ async def _wayback_archive(link_id: int) -> None:
 
     with Session(db_engine) as db:
         link = db.get(Link, link_id)
-        if not link:
+        if not link or link.user_id != user_id or link.url != url:
             return
         if status == "ok":
             link.archived_url = archived
@@ -84,12 +86,12 @@ async def archive_link(
     link.archive_status = "pending"
     session.add(link)
     session.commit()
-    background_tasks.add_task(_wayback_archive, link.id)
+    background_tasks.add_task(_wayback_archive, link.id, user.id)
     return RedirectResponse(url=f"/links/{link_id}/edit", status_code=303)
 
 
-async def _archive_many(link_ids: list[int]) -> None:
+async def _archive_many(user_id: int, link_ids: list[int]) -> None:
     """Archivage en masse throttlé (Wayback rate-limit l'archivage anonyme)."""
     for lid in link_ids:
-        await _wayback_archive(lid)
+        await _wayback_archive(lid, user_id)
         await asyncio.sleep(6)

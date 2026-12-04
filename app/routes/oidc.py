@@ -127,6 +127,7 @@ async def oidc_callback(request: Request, session: Session = Depends(get_session
     request.session.clear()
     request.session["user_id"] = user.id
     request.session["session_version"] = user.session_version
+    request.session["sub"] = user.oidc_sub
 
     # Langue : la session est vidée juste au-dessus, il faut donc y reporter la
     # préférence enregistrée, sinon elle serait ignorée jusqu'à la prochaine

@@ -75,6 +75,39 @@ def _make_link(engine, sub, url):
         return lk.id
 
 
+def _owner(engine, lid):
+    with Session(engine) as s:
+        return s.get(Link, lid).user_id
+
+
+def test_wayback_archive_id_reattribue_n_agit_pas_sur_le_lien_d_un_autre(monkeypatch, engine):
+    """Audit 11-06, constat 6 : SQLite réattribue l'id max d'un lien supprimé."""
+    from app.routes.links import enrichment as enrichment_mod
+    monkeypatch.setattr(archive_mod, "db_engine", engine)
+    monkeypatch.setattr(enrichment_mod, "db_engine", engine)
+    lid = _make_link(engine, "reuse_a", "https://attacker.example/x")
+    owner_a = _owner(engine, lid)
+    with Session(engine) as s:
+        s.delete(s.get(Link, lid))
+        s.commit()
+    lid_b = _make_link(engine, "reuse_b", "https://victim.example/secret")
+    assert lid_b == lid  # réutilisation effective de l'id
+
+    posts = []
+    monkeypatch.setattr(net_guard_mod, "_http_client", _mock_client(lambda r: posts.append(r) or httpx.Response(200)))
+    asyncio.run(archive_mod._wayback_archive(lid, owner_a))
+
+    async def _meta(url):
+        return {"title": "ATTACKER", "description": "x", "favicon_url": "https://attacker.example/f.ico"}
+    monkeypatch.setattr(enrichment_mod, "_fetch_meta", _meta)
+    assert asyncio.run(enrichment_mod._fetch_and_update_meta(lid, "https://attacker.example/x")) is False
+
+    assert posts == []
+    with Session(engine) as s:
+        lk = s.get(Link, lid)
+        assert lk.archive_status is None and not lk.title and not lk.favicon_url
+
+
 def test_wayback_archive_ok(monkeypatch, engine):
     monkeypatch.setattr(archive_mod, "db_engine", engine)
     lid = _make_link(engine, "arch_ok", "https://example.com/x")
@@ -83,7 +116,7 @@ def test_wayback_archive_ok(monkeypatch, engine):
         return httpx.Response(200, headers={"location": "https://web.archive.org/web/123/https://example.com/x"})
 
     monkeypatch.setattr(net_guard_mod, "_http_client", _mock_client(handler))
-    asyncio.run(archive_mod._wayback_archive(lid))
+    asyncio.run(archive_mod._wayback_archive(lid, _owner(engine, lid)))
 
     with Session(engine) as s:
         lk = s.get(Link, lid)
@@ -100,7 +133,7 @@ def test_wayback_archive_failed(monkeypatch, engine):
         return httpx.Response(503)
 
     monkeypatch.setattr(net_guard_mod, "_http_client", _mock_client(handler))
-    asyncio.run(archive_mod._wayback_archive(lid))
+    asyncio.run(archive_mod._wayback_archive(lid, _owner(engine, lid)))
 
     with Session(engine) as s:
         lk = s.get(Link, lid)

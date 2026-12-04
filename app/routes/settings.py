@@ -539,7 +539,7 @@ _archive_running: set[int] = set()
 
 async def _archive_all_job(user_id: int, link_ids: list[int]) -> None:
     try:
-        await _archive_many(link_ids)
+        await _archive_many(user_id, link_ids)
     finally:
         _archive_running.discard(user_id)
 

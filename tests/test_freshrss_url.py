@@ -15,6 +15,8 @@ from app.routes.freshrss import normalise_base_url
     ("https://rss.exemple.org", "https://rss.exemple.org"),
     ("  https://rss.exemple.org/  ", "https://rss.exemple.org"),
     ("https://rss.exemple.org:8443", "https://rss.exemple.org:8443"),
+    # Audit 11-06, constat 7 : la query donnait la main sur l'URL appelée.
+    ("https://rss.exemple.org/admin?x=", "https://rss.exemple.org/admin"),
 ])
 def test_schema_et_hote_en_minuscules(saisie, attendu):
     assert normalise_base_url(saisie) == attendu

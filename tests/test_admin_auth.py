@@ -56,9 +56,22 @@ def test_session_version_perimee_vide_la_session_et_leve(session):
 
 def test_utilisateur_valide_est_retourne(session):
     user = _make_user(session)
-    req = _FakeRequest({"user_id": user.id, "session_version": user.session_version})
+    req = _FakeRequest({"user_id": user.id, "session_version": user.session_version, "sub": user.oidc_sub})
     result = asyncio.run(get_current_user(req, session))
     assert result.id == user.id
+
+
+def test_cookie_compte_supprime_n_authentifie_pas_le_suivant(session):
+    """Audit 11-06, constat 1 : SQLite réattribue l'id max supprimé."""
+    a = _make_user(session, oidc_sub="demo:a")
+    cookie = {"user_id": a.id, "session_version": a.session_version, "sub": a.oidc_sub}
+    session.delete(a)
+    session.commit()
+    b = _make_user(session, oidc_sub="demo:b")
+    assert b.id == cookie["user_id"]  # réutilisation effective de l'id
+    with pytest.raises(NotAuthenticated):
+        asyncio.run(get_current_user(_FakeRequest(cookie), session))
+    assert cookie == {}
 
 
 def test_get_admin_user_rejette_non_admin(session):

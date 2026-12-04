@@ -20,7 +20,10 @@ async def get_current_user(request: Request, session: Session = Depends(get_sess
     if not user or not user.is_active:
         request.session.clear()
         raise NotAuthenticated()
-    if request.session.get("session_version") != user.session_version:
+    # `sub` lie le cookie à l'identité : SQLite réattribue l'id d'un compte supprimé,
+    # l'ancien cookie authentifierait sinon le compte suivant (audit 11-06, constat 1).
+    if (request.session.get("session_version") != user.session_version
+            or request.session.get("sub") != user.oidc_sub):
         request.session.clear()
         raise NotAuthenticated()
     return user

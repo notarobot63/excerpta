@@ -48,6 +48,7 @@ async def demo_start(request: Request, session: Session = Depends(get_session)):
     user = create_demo_space(session)
     request.session["user_id"] = user.id
     request.session["session_version"] = user.session_version
+    request.session["sub"] = user.oidc_sub
     return RedirectResponse(url="/", status_code=303)
 
 

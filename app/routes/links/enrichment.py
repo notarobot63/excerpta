@@ -1,5 +1,6 @@
 """Scraping des métadonnées d'une URL (titre, description, favicon, vignette)
 et mise à jour asynchrone d'un lien nouvellement créé."""
+import asyncio
 import logging
 import re
 from urllib.parse import urlencode, urljoin, urlparse, urlsplit
@@ -14,6 +15,11 @@ from .net_guard import (_MAX_HTML_BYTES, _TooLarge, _assert_public_url, _read_li
                         _safe_url, decode_html, safe_request)
 
 logger = logging.getLogger("excerpta.links.enrichment")
+
+# Le <head> et les premiers paragraphes tiennent largement dans ce préfixe.
+_META_PARSE_BYTES = 512 * 1024
+# Borne les threads d'analyse simultanés (le GIL les sérialise de toute façon).
+_parse_sem = asyncio.Semaphore(2)
 
 
 _REDDIT_HOSTS = {"reddit.com", "www.reddit.com", "old.reddit.com", "new.reddit.com", "np.reddit.com", "redd.it"}
@@ -74,73 +80,81 @@ async def _fetch_meta(url: str) -> dict:
                 body = await _read_limited(resp, _MAX_HTML_BYTES)
             except _TooLarge:
                 return {"title": "", "description": "", "favicon_url": ""}
-        parsed = urlparse(final_url)
-        soup = BeautifulSoup(decode_html(resp, body), "html.parser")
-        title = soup.find("title")
-        desc = soup.find("meta", attrs={"property": "og:description"}) or soup.find(
-            "meta", attrs={"name": "description"}
-        )
-        description_text = desc.get("content", "").strip() if desc else ""
-        if not description_text:
-            for p in soup.find_all("p"):
-                text = p.get_text(" ", strip=True)
-                if len(text) > 80:
-                    description_text = text[:400]
-                    break
-        icon = soup.find("link", rel=lambda r: r and "icon" in r)
-        favicon = ""
-        if icon and icon.get("href"):
-            # urljoin résout toutes les formes relatives contre la page finale.
-            # L'ancienne concaténation collait `assets/fav.png` à l'hôte :
-            # « https://example.comassets/fav.png », soit un autre hôte.
-            href = urljoin(final_url, icon["href"].strip())
-            if _safe_url(href):  # schéma http(s) et IP publique uniquement
-                favicon = href
-        if not favicon:
-            candidate = f"{parsed.scheme}://{parsed.netloc}/favicon.ico"
-            if _safe_url(candidate):
-                favicon = candidate
-        og_img = soup.find("meta", attrs={"property": "og:image"}) or \
-                 soup.find("meta", attrs={"name": "twitter:image"})
-        thumbnail = ""
-        if og_img:
-            raw = og_img.get("content", "").strip()
-            raw = urljoin(final_url, raw) if raw else ""
-            if _safe_url(raw):
-                thumbnail = raw
-        if not thumbnail:
-            content_zone = soup.find(["article", "main"]) or soup
-            for img in content_zone.find_all("img"):
-                raw = (
-                    img.get("src", "")
-                    or img.get("data-src", "")
-                    or img.get("data-lazy-src", "")
-                    or img.get("data-original", "")
-                ).strip()
-                if not raw or raw.startswith("data:"):
-                    continue
-                if raw.lower().endswith(".svg"):
-                    continue
-                try:
-                    w = int(img.get("width") or 0)
-                    h = int(img.get("height") or 0)
-                    if (w and w < 100) or (h and h < 100):
-                        continue
-                except ValueError:
-                    pass
-                raw = urljoin(final_url, raw)
-                if _safe_url(raw):
-                    thumbnail = raw
-                    break
-        return {
-            "title": title.text.strip() if title else "",
-            "description": description_text,
-            "favicon_url": favicon,
-            "thumbnail_url": thumbnail,
-        }
+        html = decode_html(resp, body[:_META_PARSE_BYTES])
+        # Hors de la boucle d'événements : bs4 sur 5 Mio la bloquait ~25 s pour
+        # toute l'instance (audit 11-06, constat 2).
+        async with _parse_sem:
+            return await asyncio.to_thread(_parse_meta, html, final_url)
     except Exception:
         logger.warning("Échec de récupération des métadonnées pour %s", url, exc_info=True)
         return {"title": "", "description": "", "favicon_url": ""}
+
+
+def _parse_meta(html: str, final_url: str) -> dict:
+    parsed = urlparse(final_url)
+    soup = BeautifulSoup(html, "html.parser")
+    title = soup.find("title")
+    desc = soup.find("meta", attrs={"property": "og:description"}) or soup.find(
+        "meta", attrs={"name": "description"}
+    )
+    description_text = desc.get("content", "").strip() if desc else ""
+    if not description_text:
+        for p in soup.find_all("p"):
+            text = p.get_text(" ", strip=True)
+            if len(text) > 80:
+                description_text = text[:400]
+                break
+    icon = soup.find("link", rel=lambda r: r and "icon" in r)
+    favicon = ""
+    if icon and icon.get("href"):
+        # urljoin résout toutes les formes relatives contre la page finale.
+        # L'ancienne concaténation collait `assets/fav.png` à l'hôte :
+        # « https://example.comassets/fav.png », soit un autre hôte.
+        href = urljoin(final_url, icon["href"].strip())
+        if _safe_url(href):  # schéma http(s) et IP publique uniquement
+            favicon = href
+    if not favicon:
+        candidate = f"{parsed.scheme}://{parsed.netloc}/favicon.ico"
+        if _safe_url(candidate):
+            favicon = candidate
+    og_img = soup.find("meta", attrs={"property": "og:image"}) or \
+             soup.find("meta", attrs={"name": "twitter:image"})
+    thumbnail = ""
+    if og_img:
+        raw = og_img.get("content", "").strip()
+        raw = urljoin(final_url, raw) if raw else ""
+        if _safe_url(raw):
+            thumbnail = raw
+    if not thumbnail:
+        content_zone = soup.find(["article", "main"]) or soup
+        for img in content_zone.find_all("img"):
+            raw = (
+                img.get("src", "")
+                or img.get("data-src", "")
+                or img.get("data-lazy-src", "")
+                or img.get("data-original", "")
+            ).strip()
+            if not raw or raw.startswith("data:"):
+                continue
+            if raw.lower().endswith(".svg"):
+                continue
+            try:
+                w = int(img.get("width") or 0)
+                h = int(img.get("height") or 0)
+                if (w and w < 100) or (h and h < 100):
+                    continue
+            except ValueError:
+                pass
+            raw = urljoin(final_url, raw)
+            if _safe_url(raw):
+                thumbnail = raw
+                break
+    return {
+        "title": title.text.strip() if title else "",
+        "description": description_text,
+        "favicon_url": favicon,
+        "thumbnail_url": thumbnail,
+    }
 
 
 async def _fetch_and_update_meta(link_id: int, url: str) -> bool:
@@ -155,7 +169,9 @@ async def _fetch_and_update_meta(link_id: int, url: str) -> bool:
     meta = await _fetch_meta(url)
     with Session(db_engine) as s:
         link = s.get(Link, link_id)
-        if not link:
+        # L'URL est revérifiée : l'id a pu être réattribué au lien d'un autre
+        # utilisateur pendant le fetch (audit 11-06, constat 6).
+        if not link or link.url != url:
             return False
         changed = False
         if (not link.title or link.title == url) and meta.get("title"):

@@ -42,7 +42,7 @@ def test_la_fin_de_la_serie_libere_le_compte(session, monkeypatch):
     user = _setup(session)
     done = []
 
-    async def _fake_many(ids):
+    async def _fake_many(user_id, ids):
         done.extend(ids)
 
     monkeypatch.setattr(st, "_archive_many", _fake_many)

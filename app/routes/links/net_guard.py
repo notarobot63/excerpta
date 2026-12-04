@@ -12,6 +12,7 @@ import time
 from contextlib import asynccontextmanager
 from urllib.parse import urlparse
 
+import httpcore
 import httpx
 from bs4 import UnicodeDammit
 
@@ -29,6 +30,9 @@ def set_http_client(client: httpx.AsyncClient) -> None:
 _MAX_HTML_BYTES = 5 * 1024 * 1024   # 5 Mo pour le HTML d'une page (extraction meta / reader)
 _MAX_API_BYTES = 10 * 1024 * 1024   # 10 Mo pour une réponse d'API JSON (page d'articles FreshRSS)
 _MAX_REDIRECTS = 5
+# Délai total de lecture d'un corps : le timeout httpx est par opération, un
+# serveur qui distille un octet par seconde tiendrait sinon la requête indéfiniment.
+_READ_DEADLINE = 30
 
 
 class _TooLarge(Exception):
@@ -39,10 +43,11 @@ class _UnsafeRedirect(Exception):
     """Redirection vers une cible que la garde SSRF refuse."""
 
 
-async def _read_limited(resp: httpx.Response, max_bytes: int) -> bytes:
+async def _read_limited(resp: httpx.Response, max_bytes: int, deadline: float = _READ_DEADLINE) -> bytes:
     """Lit le corps d'une réponse httpx en streaming, en coupant à max_bytes.
 
     Rejette tôt via Content-Length si annoncé, sinon borne pendant la lecture.
+    Un corps qui dépasse `deadline` secondes est traité comme trop gros.
     L'appelant doit avoir ouvert resp via client.stream(...).
     """
     cl = resp.headers.get("content-length")
@@ -54,9 +59,10 @@ async def _read_limited(resp: httpx.Response, max_bytes: int) -> bytes:
             pass
     chunks: list[bytes] = []
     total = 0
+    end = asyncio.get_running_loop().time() + deadline
     async for chunk in resp.aiter_bytes():
         total += len(chunk)
-        if total > max_bytes:
+        if total > max_bytes or asyncio.get_running_loop().time() > end:
             raise _TooLarge()
         chunks.append(chunk)
     return b"".join(chunks)
@@ -151,6 +157,41 @@ def _is_private_host(host: str) -> bool:
         return _is_private_ip(ipaddress.ip_address(host.strip("[]")))
     except ValueError:
         return False  # hostname DNS valide - autorisé
+
+
+class _PinnedBackend(httpcore.AsyncNetworkBackend):
+    """Résout une seule fois, refuse toute adresse privée et se connecte à l'IP
+    validée, avant qu'un octet de la requête parte (DNS rebinding, audit 11-06,
+    constat 7). Le TLS garde le nom d'hôte : httpcore passe l'origine en SNI."""
+
+    def __init__(self) -> None:
+        self._inner = httpcore.AnyIOBackend()
+
+    async def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
+        try:
+            infos = await _getaddrinfo(host)
+        except OSError as exc:
+            raise httpcore.ConnectError(str(exc)) from exc
+        ips = [ipaddress.ip_address(str(i[4][0]).split("%")[0]) for i in infos]
+        if not ips or any(_is_private_ip(ip) for ip in ips):
+            raise httpcore.ConnectError(f"connexion refusée : {host} résout vers une adresse privée")
+        return await self._inner.connect_tcp(str(ips[0]), port, timeout=timeout,
+                                             local_address=local_address, socket_options=socket_options)
+
+    async def connect_unix_socket(self, *args, **kwargs):
+        raise httpcore.ConnectError("socket unix refusé")
+
+    async def sleep(self, seconds: float) -> None:
+        await self._inner.sleep(seconds)
+
+
+def guarded_transport(**kwargs) -> httpx.AsyncHTTPTransport:
+    """Transport httpx dont chaque connexion passe par `_PinnedBackend`."""
+    transport = httpx.AsyncHTTPTransport(**kwargs)
+    # shortcut: httpx 0.28 n'expose pas network_backend ; attribut privé de
+    # httpcore 1.0, couvert par un test qui cassera à la montée de version.
+    transport._pool._network_backend = _PinnedBackend()
+    return transport
 
 
 def _assert_peer_public(resp: httpx.Response, url: str) -> None:

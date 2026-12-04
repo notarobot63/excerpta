@@ -268,7 +268,7 @@ def create_link(
 
     background_tasks.add_task(_fetch_and_update_meta, link.id, url)
     if not demo:
-        background_tasks.add_task(_wayback_archive, link.id)
+        background_tasks.add_task(_wayback_archive, link.id, user_id)
     return link, True
 
 

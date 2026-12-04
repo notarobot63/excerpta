@@ -196,8 +196,10 @@ def normalise_base_url(raw: str) -> str:
     parsed = urlsplit(candidate)
     if not parsed.scheme or not parsed.netloc:
         return candidate  # laissé tel quel, la garde d'URL le refusera
+    # Sans query : les chemins de l'API sont ajoutés en suffixe, une query
+    # laissée là donnerait à l'utilisateur la main sur l'URL réellement appelée.
     return urlunsplit((
-        parsed.scheme.lower(), parsed.netloc.lower(), parsed.path, parsed.query, ""
+        parsed.scheme.lower(), parsed.netloc.lower(), parsed.path, "", ""
     ))
 
 
@@ -383,21 +385,33 @@ async def _sync_user(config: FreshRSSConfig, session: Session) -> int:
     return len(new_links)
 
 
+_SYNC_USER_DEADLINE = 300
+
+
 async def sync_all_enabled() -> None:
     """Parcourt tous les utilisateurs FreshRSS actifs et les synchronise."""
     with Session(engine) as session:
         configs = list(
             session.exec(
-                select(FreshRSSConfig).where(FreshRSSConfig.is_enabled == True)  # noqa: E712
+                select(FreshRSSConfig)
+                .join(User, User.id == FreshRSSConfig.user_id)
+                .where(FreshRSSConfig.is_enabled == True, User.is_active == True)  # noqa: E712
             ).all()
         )
     for cfg in configs:
         try:
             with Session(engine) as session:
                 fresh = session.get(FreshRSSConfig, cfg.id)
-                if fresh:
+                owner = session.get(User, fresh.user_id) if fresh else None
+                # Revérifié ici : le compte a pu être désactivé depuis la liste.
+                if not fresh or not fresh.is_enabled or not owner or not owner.is_active:
+                    continue
+                # Un serveur FreshRSS lent ne doit pas bloquer la synchro des autres.
+                async with asyncio.timeout(_SYNC_USER_DEADLINE):
                     added = await sync_user(fresh, session)
-                    logger.info("FreshRSS sync user_id=%d : +%d liens", fresh.user_id, added)
+                logger.info("FreshRSS sync user_id=%d : +%d liens", fresh.user_id, added)
+        except TimeoutError:
+            logger.warning("FreshRSS sync timeout user_id=%d", cfg.user_id)
         except Exception as exc:
             logger.error("FreshRSS sync error user_id=%d : %s", cfg.user_id, exc)
 
