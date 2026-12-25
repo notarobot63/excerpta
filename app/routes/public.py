@@ -37,7 +37,7 @@ def _get_public_owner(session: Session, slug: str) -> User:
 async def public_feed(
     slug: str,
     request: Request,
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ):
     owner = _get_public_owner(session, slug)
     links = list(
@@ -85,7 +85,7 @@ async def public_links(
     request: Request,
     q: Optional[str] = None,
     tag: Optional[str] = None,
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ):
     owner = _get_public_owner(session, slug)
     page_title = owner.public_page_title or "Liens publics"

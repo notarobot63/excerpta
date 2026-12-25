@@ -64,7 +64,7 @@ async def list_links(
     group_id: Optional[int] = None,
     page: int = 1,
     user: User = Depends(get_current_user),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ):
     stmt = select(Link).where(Link.user_id == user.id)
     fts_link_ids: list[int] = []
@@ -184,7 +184,7 @@ async def add_form(
     title: Optional[str] = None,
     folder_id: Optional[int] = None,
     user: User = Depends(get_current_user),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ):
     meta = {"title": title or "", "description": "", "favicon_url": "", "thumbnail_url": ""}
     sidebar = sidebar_data(session, user.id)
@@ -286,7 +286,7 @@ async def add_link(
     tags: str = Form(""),
     folder_id: Optional[str] = Form(default=None),
     user: User = Depends(get_current_user),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ):
     if not _safe_url(url):
         raise HTTPException(status_code=400, detail="Invalid URL")
@@ -318,7 +318,7 @@ async def edit_form(
     request: Request,
     link_id: int,
     user: User = Depends(get_current_user),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ):
     link = session.get(Link, link_id)
     if not link or link.user_id != user.id:
@@ -354,7 +354,7 @@ async def edit_link(
     tags: str = Form(""),
     folder_id: Optional[str] = Form(default=None),
     user: User = Depends(get_current_user),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ):
     link = session.get(Link, link_id)
     if not link or link.user_id != user.id:
@@ -373,6 +373,10 @@ async def edit_link(
         if other:
             return RedirectResponse(url=f"/links/{other.id}/edit?duplicate=1", status_code=303)
 
+    # Le formulaire n'affiche ni les étiquettes ni les dossiers quand ils sont
+    # désactivés dans les réglages. Un champ absent veut dire « inchangé », un
+    # champ vide « tout retirer » ; Form() rend la même valeur dans les deux cas.
+    submitted = await request.form()
     demo = demo_active() and is_demo_user(user)
     old_folder_id = link.folder_id
     fr_item_id = link.freshrss_item_id
@@ -382,24 +386,31 @@ async def edit_link(
     link.description = description
     link.note = note
     link.is_public = False if demo else (is_public is not None)
-    new_folder_id = _validate_folder_id(session, user.id, folder_id)
+    new_folder_id = (_validate_folder_id(session, user.id, folder_id)
+                     if "folder_id" in submitted else old_folder_id)
     link.folder_id = new_folder_id
     link.updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
     if url_changed:
         link.favicon_url = ""
         link.thumbnail_url = ""
+        # Copie lecteur, archive et diagnostic décrivent l'ancienne page.
+        link.reader_html = link.reader_title = link.reader_extracted_at = None
+        link.reader_failed = False
+        link.archived_url = link.archived_at = link.archive_status = None
+        link.is_broken = link.check_status = link.last_checked_at = None
     session.add(link)
     session.flush()
 
-    session.execute(text("DELETE FROM link_tags WHERE link_id = :id"), {"id": link_id})
-    session.flush()
-    tag_names = [t.strip() for t in tags.split(",") if t.strip()][:MAX_TAGS_PER_LINK]
-    link_tags = _get_or_create_tags(session, user.id, tag_names)
-    for t in link_tags:
-        session.add(LinkTagLink(link_id=link.id, tag_id=t.id))
-
-    session.flush()
-    refresh_link_fts(session, link, link_tags)
+    # Sans champ `tags`, l'index suit par le déclencheur `links_au`.
+    if "tags" in submitted:
+        session.execute(text("DELETE FROM link_tags WHERE link_id = :id"), {"id": link_id})
+        session.flush()
+        tag_names = [t.strip() for t in tags.split(",") if t.strip()][:MAX_TAGS_PER_LINK]
+        link_tags = _get_or_create_tags(session, user.id, tag_names)
+        for t in link_tags:
+            session.add(LinkTagLink(link_id=link.id, tag_id=t.id))
+        session.flush()
+        refresh_link_fts(session, link, link_tags)
     session.commit()
 
     _unstar_leaving_freshrss(session, user.id, [(fr_item_id, old_folder_id)], new_folder_id)
@@ -417,24 +428,19 @@ async def delete_link(
     link_id: int,
     request: Request,
     user: User = Depends(get_current_user),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
     unstar_freshrss: str = Form(""),
     return_to: str = Form("/"),
 ):
-    from ...models import FreshRSSConfig
-    from ..freshrss import unstar_item
+    from ..freshrss import unstar_in_background
     link = session.get(Link, link_id)
     if not link or link.user_id != user.id:
         raise HTTPException(status_code=404)
-    if unstar_freshrss and link.freshrss_item_id:
-        config = session.exec(
-            select(FreshRSSConfig).where(FreshRSSConfig.user_id == user.id)
-        ).first()
-        if config and config.freshrss_url:
-            item_id = link.freshrss_item_id
-            spawn(unstar_item(config, item_id), name=f"unstar-{item_id}")
+    item_id = link.freshrss_item_id
     session.delete(link)
     session.commit()
+    if unstar_freshrss:
+        unstar_in_background(session, user.id, [item_id])
     # Appel AJAX (suppression optimiste depuis la liste) : pas de redirect,
     # le client retire la carte du DOM lui-même → évite le rechargement complet.
     if request.headers.get("x-csrf-token"):
@@ -449,16 +455,19 @@ async def delete_link(
 async def bulk_delete_links(
     request: Request,
     user: User = Depends(get_current_user),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ):
     form = await request.form()
     link_ids = [int(v) for v in form.getlist("link_ids") if str(v).isdigit()]
     return_to = str(form.get("return_to", "/"))
     if link_ids:
         links = session.exec(select(Link).where(Link.id.in_(link_ids), Link.user_id == user.id)).all()
+        item_ids = [lk.freshrss_item_id for lk in links]
         for lk in links:
             session.delete(lk)
         session.commit()
+        from ..freshrss import unstar_in_background
+        unstar_in_background(session, user.id, item_ids)
     if request.headers.get("x-csrf-token"):
         return Response(status_code=204)
     redirect_url = safe_next(return_to)
@@ -506,7 +515,7 @@ async def move_link(
     link_id: int,
     request: Request,
     user: User = Depends(get_current_user),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ):
     link = session.get(Link, link_id)
     if not link or link.user_id != user.id:
@@ -529,7 +538,7 @@ async def move_link(
 async def bulk_move_links(
     request: Request,
     user: User = Depends(get_current_user),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ):
     body = await request.json()
     link_ids = [int(v) for v in (body.get("link_ids") or []) if str(v).isdigit()]
@@ -555,7 +564,7 @@ async def bulk_move_links(
 async def bulk_tag_links(
     request: Request,
     user: User = Depends(get_current_user),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ):
     """Ajoute les tags donnés aux liens sélectionnés (mode ajout uniquement :
     union avec les tags existants de chaque lien, jamais un remplacement — un
@@ -585,7 +594,7 @@ async def bulk_tag_links(
 
 @router.get("/api/fetch-meta", dependencies=[Depends(rate_limit(30, 60))])
 async def api_fetch_meta(
-    url: str, user: User = Depends(get_current_user), session: Session = Depends(get_session)
+    url: str, user: User = Depends(get_current_user), session: Session = Depends(get_session, scope="function")
 ):
     # Libère la connexion DB avant l'appel HTTP externe (lent) : sinon une rafale
     # de requêtes sature le pool SQLAlchemy (5+10) et affame les autres routes.

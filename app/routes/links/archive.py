@@ -78,7 +78,7 @@ async def archive_link(
     link_id: int,
     background_tasks: BackgroundTasks,
     user: User = Depends(get_current_user),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ):
     link = session.get(Link, link_id)
     if not link or link.user_id != user.id:

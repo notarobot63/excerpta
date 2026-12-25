@@ -32,7 +32,9 @@ Sync runs:
 
 When you delete a link imported from FreshRSS, Excerpta offers to **unstar the article in FreshRSS** at the same time via a checkbox (checked by default).
 
-If you uncheck the box, the link is deleted only in Excerpta - the star in FreshRSS is kept.
+If you uncheck the box, the link is deleted only in Excerpta - the star in FreshRSS is kept, and the article is imported again on the next sync.
+
+Every other deletion (from the list, in bulk, with a folder, from the broken links page or through the API) always unstars the article, otherwise the deleted link would come back on the next sync.
 
 > Links imported before the version that introduced this feature automatically get their GReader ID back on the next sync.
 

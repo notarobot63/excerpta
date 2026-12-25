@@ -46,7 +46,7 @@ def _db_size_mb(session: Session) -> str:
 async def dashboard(
     request: Request,
     admin: User = Depends(get_admin_user),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ):
     stats = {
         "users": session.execute(text("SELECT COUNT(*) FROM users")).scalar(),
@@ -78,7 +78,7 @@ async def dashboard(
 async def users_list(
     request: Request,
     admin: User = Depends(get_admin_user),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ):
     # Sous-requêtes et non deux LEFT JOIN : joindre liens et étiquettes au même
     # utilisateur multipliait les lignes (liens × étiquettes) avant le
@@ -104,7 +104,7 @@ async def user_detail(
     request: Request,
     uid: int,
     admin: User = Depends(get_admin_user),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ):
     target = session.get(User, uid)
     if not target:
@@ -139,7 +139,7 @@ _admin_post_rl = [Depends(rate_limit(30, 3600))]
 async def toggle_active(
     uid: int,
     admin: User = Depends(get_admin_user),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ):
     target = session.get(User, uid)
     if not target:
@@ -158,7 +158,7 @@ async def toggle_active(
 async def toggle_admin(
     uid: int,
     admin: User = Depends(get_admin_user),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ):
     target = session.get(User, uid)
     if not target:
@@ -180,7 +180,7 @@ async def toggle_admin(
 async def regen_key(
     uid: int,
     admin: User = Depends(get_admin_user),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ):
     target = session.get(User, uid)
     if not target:
@@ -198,7 +198,7 @@ async def regen_key(
 async def delete_user(
     uid: int,
     admin: User = Depends(get_admin_user),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ):
     target = session.get(User, uid)
     if not target:

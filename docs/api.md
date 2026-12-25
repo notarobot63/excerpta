@@ -122,7 +122,7 @@ curl -X PATCH https://your-instance.example.com/api/v1/links/42 \
 
 ### DELETE /api/v1/links/{id}
 
-Deletes a link. Returns `204 No Content`.
+Deletes a link. Returns `204 No Content`. If the link came from FreshRSS, the article is unstarred there too.
 
 ```bash
 curl -X DELETE https://your-instance.example.com/api/v1/links/42 \

@@ -51,7 +51,7 @@ def _reindex_links_of_tag(session: Session, tag_id: int, link_ids: list[int] | N
 async def list_tags(
     request: Request,
     user: User = Depends(get_current_user),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ):
     return templates.TemplateResponse(
         request,
@@ -65,7 +65,7 @@ async def rename_tag(
     tag_id: int,
     body: RenameTagBody,
     user: User = Depends(get_current_user),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ):
     tag = session.get(Tag, tag_id)
     if not tag or tag.user_id != user.id:
@@ -110,7 +110,7 @@ async def rename_tag(
 async def delete_tag(
     tag_id: int,
     user: User = Depends(get_current_user),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ):
     tag = session.get(Tag, tag_id)
     if not tag or tag.user_id != user.id:

@@ -34,7 +34,7 @@ _COOKIE_MAX_AGE = 365 * 24 * 3600
 async def set_language(
     code: str,
     request: Request,
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ):
     target = safe_next(request.query_params.get("next"))
 

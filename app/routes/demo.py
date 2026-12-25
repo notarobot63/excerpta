@@ -43,7 +43,7 @@ async def demo_home(request: Request):
 
 
 @router.post("/demo/start", dependencies=[Depends(rate_limit(10, 3600))])
-async def demo_start(request: Request, session: Session = Depends(get_session)):
+async def demo_start(request: Request, session: Session = Depends(get_session, scope="function")):
     _require_demo_mode()
     user = create_demo_space(session)
     # Session neuve, comme au retour OIDC : le jeton CSRF d'avant la connexion
@@ -59,7 +59,7 @@ async def demo_start(request: Request, session: Session = Depends(get_session)):
 async def demo_catalogue(
     request: Request,
     user: User = Depends(get_current_user),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ):
     """Catalogue de démarrage : ajout en un clic depuis une liste fermée.
 
@@ -92,7 +92,7 @@ async def demo_add(
     request: Request,
     url: str = Form(...),
     user: User = Depends(get_current_user),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ):
     _require_demo_mode()
     add_catalog_link(session, user, url)  # refuse toute URL hors catalogue

@@ -113,7 +113,7 @@ async def proxy_image(
     request: Request,
     url: str,
     user: User = Depends(get_current_user),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ):
     if not _safe_url(url):
         raise HTTPException(status_code=400)

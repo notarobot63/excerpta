@@ -21,7 +21,7 @@ _api_rate_limit = rate_limit(calls=60, period_seconds=60)
 async def _get_api_user(
     request: Request,
     x_api_key: Optional[str] = Header(None, alias="X-API-Key"),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ) -> User:
     if not x_api_key:
         raise HTTPException(status_code=401, detail="Authentication required")
@@ -57,7 +57,7 @@ async def api_add_link(
     body: LinkIn,
     background_tasks: BackgroundTasks,
     user: User = Depends(_get_api_user),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ):
     if not _safe_url(body.url):
         raise HTTPException(status_code=400, detail="Invalid URL")
@@ -87,8 +87,13 @@ async def api_add_link(
 
 
 @router.get("/fetch-meta", dependencies=[Depends(rate_limit(30, 60))])
-async def api_fetch_meta(url: str, user: User = Depends(_get_api_user)):
+async def api_fetch_meta(
+    url: str,
+    user: User = Depends(_get_api_user),
+    session: Session = Depends(get_session, scope="function"),
+):
     """Équivalent mobile (auth X-API-Key) de /api/fetch-meta (auth session web)."""
+    session.close()  # connexion rendue avant l'appel réseau, comme côté web
     return await _fetch_meta(url)
 
 
@@ -100,7 +105,7 @@ async def api_list_links(
     page: int = Query(default=1, ge=1),
     per_page: int = Query(default=30, ge=1, le=100),
     user: User = Depends(_get_api_user),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ):
     stmt = select(Link).where(Link.user_id == user.id)
 
@@ -179,7 +184,7 @@ async def api_list_links(
 @router.get("/tags")
 async def api_list_tags(
     user: User = Depends(_get_api_user),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ):
     rows = session.execute(
         text("""
@@ -198,7 +203,7 @@ async def api_list_tags(
 @router.get("/folders")
 async def api_list_folders(
     user: User = Depends(_get_api_user),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ):
     folders = list(session.exec(select(Folder).where(Folder.user_id == user.id)).all())
     counts = dict(session.execute(
@@ -220,7 +225,7 @@ async def api_list_folders(
 @router.get("/groups")
 async def api_list_groups_compat(
     user: User = Depends(_get_api_user),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ):
     """Alias de compatibilité → /api/v1/folders"""
     return await api_list_folders(user=user, session=session)
@@ -235,7 +240,7 @@ async def api_patch_link(
     link_id: int = Path(..., ge=1),
     body: LinkPatch = Body(...),
     user: User = Depends(_get_api_user),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ):
     link = session.exec(
         select(Link).where(Link.id == link_id, Link.user_id == user.id)
@@ -253,7 +258,7 @@ async def api_patch_link(
 async def api_link_reader(
     link_id: int = Path(..., ge=1),
     user: User = Depends(_get_api_user),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ):
     link = session.exec(
         select(Link).where(Link.id == link_id, Link.user_id == user.id)
@@ -281,12 +286,15 @@ async def api_link_reader(
 async def api_delete_link(
     link_id: int = Path(..., ge=1),
     user: User = Depends(_get_api_user),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ):
     link = session.exec(
         select(Link).where(Link.id == link_id, Link.user_id == user.id)
     ).first()
     if not link:
         raise HTTPException(status_code=404, detail="Lien introuvable")
+    item_id = link.freshrss_item_id
     session.delete(link)
     session.commit()
+    from .freshrss import unstar_in_background  # import tardif : freshrss importe ce module
+    unstar_in_background(session, user.id, [item_id])

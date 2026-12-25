@@ -13,7 +13,7 @@ from .crud import _fts_escape, create_link
 from .crud import router as _crud_router
 from .enrichment import _fetch_and_update_meta, _fetch_meta, refresh_links_meta
 from .net_guard import (_assert_public_url, _safe_stream, _safe_url, _UnsafeRedirect,
-                        safe_request, set_http_client)
+                        hostname_exists, safe_request, set_http_client)
 from .proxy import warm_img_cache
 from .proxy import router as _proxy_router
 from .reader import _extract_reader, _READER_ATTRS, _READER_TAGS, extract_and_store_reader

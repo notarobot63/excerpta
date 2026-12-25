@@ -270,6 +270,19 @@ async def _hostname_resolves_public(hostname: str) -> bool:
     return result
 
 
+async def hostname_exists(hostname: str) -> bool | None:
+    """True si le nom résout, False s'il n'existe pas, None si on ne peut pas savoir
+    (résolveur en panne ou trop lent)."""
+    try:
+        await _getaddrinfo(hostname)
+    except socket.gaierror as exc:
+        missing = {socket.EAI_NONAME, getattr(socket, "EAI_NODATA", socket.EAI_NONAME)}
+        return False if exc.errno in missing else None
+    except (OSError, UnicodeError):
+        return None
+    return True
+
+
 def _safe_url(url: str) -> bool:
     if not url or url.startswith("//"):
         return False

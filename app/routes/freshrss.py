@@ -124,6 +124,21 @@ async def unstar_item(config: "FreshRSSConfig", item_id: str) -> bool:
     return await unstar_items(config, [item_id]) == 0
 
 
+def unstar_in_background(session: Session, user_id: int, item_ids: list) -> None:
+    """Désétoile les articles de liens supprimés, sans attendre le réseau.
+
+    À appeler après le commit, sur tous les chemins de suppression : un article
+    resté étoilé est réimporté à la synchro suivante, et le lien supprimé
+    réapparaît. Les valeurs vides (liens sans article FreshRSS) sont ignorées.
+    """
+    ids = list(dict.fromkeys(i for i in item_ids if i))
+    if not ids:
+        return
+    config = session.exec(select(FreshRSSConfig).where(FreshRSSConfig.user_id == user_id)).first()
+    if config and config.freshrss_url:
+        spawn(unstar_items(config, ids), name=f"unstar-deleted-{user_id}")
+
+
 async def _greader_starred(base_url: str, auth: str) -> list[dict]:
     url = (
         f"{base_url}/api/greader.php/reader/api/0/stream/contents"
@@ -140,7 +155,8 @@ async def _greader_starred(base_url: str, auth: str) -> list[dict]:
             "GET", url, same_host_only=True, headers=headers, params=params, timeout=15
         )
         if resp.status_code != 200:
-            break
+            # Une liste vide ou partielle passerait pour une synchro réussie.
+            raise RuntimeError(f"FreshRSS: starred items unavailable (HTTP {resp.status_code})")
         data = resp.json()
         batch = data.get("items", [])
         items.extend(batch)
@@ -351,7 +367,7 @@ async def _sync_user(config: FreshRSSConfig, session: Session) -> int:
         pub_ts = item.get("published")
         try:
             created = datetime.fromtimestamp(int(pub_ts), tz=timezone.utc).replace(tzinfo=None) if pub_ts else None
-        except (ValueError, OSError):
+        except (ValueError, TypeError, OverflowError, OSError):
             created = None
 
         link = Link(
@@ -422,7 +438,7 @@ async def sync_all_enabled() -> None:
 @api_router.post("/freshrss/sync", dependencies=[Depends(rate_limit(10, 60))])
 async def api_freshrss_sync(
     user: User = Depends(_get_api_user),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ):
     config = session.exec(
         select(FreshRSSConfig).where(FreshRSSConfig.user_id == user.id)
@@ -450,7 +466,7 @@ async def api_freshrss_sync(
 async def freshrss_settings_form(
     request: Request,
     current_user: User = Depends(get_current_user),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ):
     config = session.exec(
         select(FreshRSSConfig).where(FreshRSSConfig.user_id == current_user.id)
@@ -475,7 +491,7 @@ async def freshrss_settings_save(
     group_name: str = Form("FreshRSS"),
     is_enabled: Optional[str] = Form(default=None),
     current_user: User = Depends(get_current_user),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ):
     url = normalise_base_url(freshrss_url)
     if url:
@@ -516,7 +532,7 @@ async def freshrss_settings_save(
 async def freshrss_sync_now(
     request: Request,
     current_user: User = Depends(get_current_user),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ):
     config = session.exec(
         select(FreshRSSConfig).where(FreshRSSConfig.user_id == current_user.id)

@@ -73,8 +73,12 @@ def _html_text(raw: str) -> str:
     return BeautifulSoup(raw, "html.parser").get_text(" ", strip=True)[:MAX_DESC_LEN]
 
 
-def parse_feed(body: bytes) -> list[dict]:
-    """Entrées d'un flux Atom ou RSS 2.0 : url, title, description, published."""
+def parse_feed(body: bytes, known: frozenset = frozenset()) -> list[dict]:
+    """Entrées d'un flux Atom ou RSS 2.0 : url, title, description, published.
+
+    `known` : URL déjà importées, dont la description n'est pas extraite. C'est
+    l'étape coûteuse, et presque tout le flux est déjà connu à chaque passage.
+    """
     # Ni entités externes ni réseau : le flux vient d'une URL saisie par l'utilisateur.
     parser = etree.XMLParser(resolve_entities=False, no_network=True)
     try:
@@ -91,7 +95,7 @@ def parse_feed(body: bytes) -> list[dict]:
         entries.append({
             "url": url,
             "title": _text(entry.find(f"{_ATOM}title")),
-            "description": _html_text(_text(entry.find(f"{_ATOM}content")) or _text(entry.find(f"{_ATOM}summary"))),
+            "description": _text(entry.find(f"{_ATOM}content")) or _text(entry.find(f"{_ATOM}summary")),
             "published": _parse_date(entry.findtext(f"{_ATOM}published") or entry.findtext(f"{_ATOM}updated")),
         })
     # RSS 2.0 (sans espace de noms) et RSS 1.0 / RDF
@@ -100,13 +104,16 @@ def parse_feed(body: bytes) -> list[dict]:
             entries.append({
                 "url": _text(item.find(f"{ns}link")),
                 "title": _text(item.find(f"{ns}title")),
-                "description": _html_text(_text(item.find(f"{ns}description"))),
+                "description": _text(item.find(f"{ns}description")),
                 "published": _parse_date(item.findtext("pubDate") or item.findtext(f"{_DC}date")),
             })
-    return [e for e in entries if _safe_url(e["url"])][:_MAX_ENTRIES]
+    entries = [e for e in entries if _safe_url(e["url"])][:_MAX_ENTRIES]
+    for e in entries:
+        e["description"] = "" if e["url"] in known else _html_text(e["description"])
+    return entries
 
 
-async def _fetch_feed(url: str) -> list[dict]:
+async def _fetch_feed(url: str, known: frozenset = frozenset()) -> list[dict]:
     # Les messages de la garde SSRF citent l'URL, donc le jeton du flux : remplacés.
     try:
         resp = await safe_request("GET", url, headers=_HEADERS)
@@ -114,7 +121,8 @@ async def _fetch_feed(url: str) -> list[dict]:
         raise RuntimeError("Feed URL refused (private address or unsafe redirect)")
     if resp.status_code != 200:
         raise RuntimeError(f"Feed returned HTTP {resp.status_code}")
-    return parse_feed(resp.content)
+    # Hors de la boucle d'événements : un gros flux la bloquait plusieurs secondes.
+    return await asyncio.to_thread(parse_feed, resp.content, known)
 
 
 MIN_INTERVAL, MAX_INTERVAL = 5, 1440  # minutes ; plancher pour ne pas marteler les sites
@@ -133,7 +141,8 @@ async def sync_feed(config: FeedImportConfig, session: Session) -> int:
     lock = _sync_locks.setdefault(config.user_id, asyncio.Lock())
     async with lock:
         session.refresh(config)
-        entries = await _fetch_feed(decrypt(config.feed_url))
+        seen = config.seen_urls.split("\n") if config.seen_urls else []
+        entries = await _fetch_feed(decrypt(config.feed_url), frozenset(seen))
 
         folder = session.exec(
             select(Folder).where(Folder.user_id == config.user_id, Folder.name == config.group_name,
@@ -144,7 +153,6 @@ async def sync_feed(config: FeedImportConfig, session: Session) -> int:
             session.add(folder)
             session.flush()
 
-        seen = config.seen_urls.split("\n") if config.seen_urls else []
         urls = [e["url"] for e in entries]
         existing = set(seen)
         existing |= set(session.exec(
@@ -254,7 +262,7 @@ async def _checked_url(raw: str) -> str:
 async def feed_import_form(
     request: Request,
     current_user: User = Depends(get_current_user),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ):
     feeds = session.exec(
         select(FeedImportConfig).where(FeedImportConfig.user_id == current_user.id).order_by(FeedImportConfig.id)
@@ -273,7 +281,7 @@ async def feed_import_add(
     group_name: str = Form("Feeds"),
     interval_minutes: int = Form(30),
     current_user: User = Depends(get_current_user),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ):
     url = await _checked_url(feed_url)
     if not url:
@@ -294,7 +302,7 @@ async def feed_import_save(
     interval_minutes: int = Form(30),
     is_enabled: Optional[str] = Form(default=None),
     current_user: User = Depends(get_current_user),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ):
     config = _owned(session, current_user.id, feed_id)
     url = await _checked_url(feed_url)
@@ -315,7 +323,7 @@ async def feed_import_save(
 async def feed_import_delete(
     feed_id: int,
     current_user: User = Depends(get_current_user),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ):
     # Les liens déjà importés restent, avec leur dossier.
     session.delete(_owned(session, current_user.id, feed_id))
@@ -327,7 +335,7 @@ async def feed_import_delete(
 async def feed_import_sync_now(
     feed_id: int,
     current_user: User = Depends(get_current_user),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ):
     config = _owned(session, current_user.id, feed_id)
     try:

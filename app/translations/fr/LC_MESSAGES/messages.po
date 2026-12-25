@@ -778,6 +778,13 @@ msgstr "Lancer la vérification"
 msgid "%(done)d/%(total)d links checked"
 msgstr "%(done)d/%(total)d liens vérifiés"
 
+#: app/templates/settings/check_links.html
+#, python-format
+msgid "%(num)d could not be checked"
+msgid_plural "%(num)d could not be checked"
+msgstr[0] "%(num)d n'a pas pu être vérifié"
+msgstr[1] "%(num)d n'ont pas pu être vérifiés"
+
 #: app/templates/settings/check_links.html:30
 #, python-format
 msgid "%(num)d broken"

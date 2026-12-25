@@ -72,7 +72,7 @@ def env(session, monkeypatch):
     session.add(config)
     session.commit()
 
-    async def _fetch(url):
+    async def _fetch(url, known=frozenset()):
         assert url == "https://feeds.example/private.rss?token=t"  # URL bien déchiffrée
         return fi.parse_feed(ATOM)
 
@@ -143,7 +143,7 @@ def test_is_due_follows_each_interval():
 def test_sync_error_is_recorded_on_the_feed(session, env, monkeypatch):
     _user, config = env
 
-    async def _fail(url):
+    async def _fail(url, known=frozenset()):
         raise RuntimeError("Feed returned HTTP 403")
 
     monkeypatch.setattr(fi, "_fetch_feed", _fail)

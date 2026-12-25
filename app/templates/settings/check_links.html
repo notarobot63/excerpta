@@ -26,9 +26,12 @@
     {% if checked_count > 0 %}
     <span style="font-size:0.85rem; color:var(--text-muted);">
       {{ _("%(done)d/%(total)d links checked", done=checked_count, total=total_count) }}
+      {% if unverified_count %}
+      &mdash; {{ ngettext("%(num)d could not be checked", "%(num)d could not be checked", unverified_count) }}
+      {% endif %}
       {% if broken %}
       &mdash; <strong style="color:var(--btn-danger);">{{ ngettext("%(num)d broken", "%(num)d broken", broken|length) }}</strong>
-      {% else %}
+      {% elif not unverified_count %}
       &mdash; <strong style="color:var(--color-success);">{{ _("all valid") }} ✓</strong>
       {% endif %}
     </span>
@@ -75,6 +78,7 @@
         <form method="post" action="/links/{{ link.id }}/delete" data-confirm="{{ _("Delete this link?") }}">
           {{ csrf_input(request) }}
           <input type="hidden" name="return_to" value="/settings/check-links">
+          {% if link.freshrss_item_id %}<input type="hidden" name="unstar_freshrss" value="1">{% endif %}
           <button type="submit" class="btn btn-ghost btn-sm" title="{{ _("Delete") }}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg></button>
         </form>
       </div>
@@ -124,7 +128,13 @@ function _stopPollAndSubmit(form) {
   if (typeof _checkPoll !== 'undefined') clearInterval(_checkPoll);
   form.submit();
 }
+var LBL_CONFIRM_ONE = {{ ngettext("Delete {n} link?", "Delete {n} links?", 1)|tojson }};
+var LBL_CONFIRM_MANY = {{ ngettext("Delete {n} link?", "Delete {n} links?", 2)|tojson }};
+function confirmDelete(n) {
+  return n > 0 && window.confirm((n > 1 ? LBL_CONFIRM_MANY : LBL_CONFIRM_ONE).replace('{n}', n));
+}
 function deleteAll() {
+  if (!confirmDelete(document.querySelectorAll('.broken-check').length)) return;
   var form = document.getElementById('bulk-form');
   form.querySelectorAll('input[name="link_ids"]').forEach(function(i) { i.remove(); });
   document.querySelectorAll('.broken-check').forEach(function(c) {
@@ -136,7 +146,7 @@ function deleteAll() {
 }
 function submitBulkCheckLinks() {
   var ids = Array.from(document.querySelectorAll('.broken-check:checked')).map(function(c) { return c.value; });
-  if (!ids.length) return;
+  if (!confirmDelete(ids.length)) return;
   var form = document.getElementById('bulk-form');
   form.querySelectorAll('input[name="link_ids"]').forEach(function(i) { i.remove(); });
   ids.forEach(function(id) {

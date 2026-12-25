@@ -766,6 +766,13 @@ msgstr ""
 msgid "%(done)d/%(total)d links checked"
 msgstr ""
 
+#: app/templates/settings/check_links.html
+#, python-format
+msgid "%(num)d could not be checked"
+msgid_plural "%(num)d could not be checked"
+msgstr[0] ""
+msgstr[1] ""
+
 #: app/templates/settings/check_links.html:30
 #, python-format
 msgid "%(num)d broken"

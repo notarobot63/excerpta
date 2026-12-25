@@ -315,6 +315,14 @@ def init_db():
 
 
 def get_session():
+    """Session de la requête, à injecter avec `Depends(get_session, scope="function")`.
+
+    Sans `scope="function"`, FastAPI ne la ferme qu'après la réponse ET les tâches
+    de fond : une route qui relit un objet après son commit (`link.id`) gardait
+    alors une connexion pendant toute la récupération des métadonnées et
+    l'archivage. Quinze ajouts simultanés épuisaient le pool (5+10), et l'attente
+    d'une connexion, synchrone, gelait toute l'application.
+    """
     with Session(engine) as session:
         yield session
 

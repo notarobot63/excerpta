@@ -119,33 +119,34 @@
       </button>
       <a href="/" class="btn btn-ghost">{{ _("Cancel") }}</a>
       {% if link %}
-      <form action="/links/{{ link.id }}/archive" method="post" style="display:inline;"
-            title="{% if link.archived_url %}{{ _("Re-archive") }}{% else %}{{ _("Archive on the Wayback Machine") }}{% endif %}">
-        {{ csrf_input(request) }}
-        <button type="submit" class="btn btn-ghost">
-          {% if link.archived_url %}<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="vertical-align:-2px;margin-right:0.3rem;"><rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></svg>{{ _("Re-archive") }}{% else %}<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="vertical-align:-2px;margin-right:0.3rem;"><rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></svg>{{ _("Archive") }}{% endif %}
-        </button>
-      </form>
+      <button type="submit" form="archive-form" title="{% if link.archived_url %}{{ _("Re-archive") }}{% else %}{{ _("Archive on the Wayback Machine") }}{% endif %}" class="btn btn-ghost">
+        {% if link.archived_url %}<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="vertical-align:-2px;margin-right:0.3rem;"><rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></svg>{{ _("Re-archive") }}{% else %}<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="vertical-align:-2px;margin-right:0.3rem;"><rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></svg>{{ _("Archive") }}{% endif %}
+      </button>
       {% if link.archived_url %}
       <a href="{{ link.archived_url }}" target="_blank" class="btn btn-ghost" style="color:var(--text-muted)">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="vertical-align:-2px;margin-right:0.3rem;"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>{{ _("Archive") }}
       </a>
       {% endif %}
-      <form action="/links/{{ link.id }}/delete" method="post" style="margin-left: auto;display:flex;align-items:center;gap:0.75rem;"
-            data-confirm="{{ _("Delete this link?") }}">
-        {{ csrf_input(request) }}
+      <div style="margin-left: auto;display:flex;align-items:center;gap:0.75rem;">
         {% if link.freshrss_item_id %}
         <label style="font-size:0.82rem;color:var(--text-muted);cursor:pointer;white-space:nowrap;">
-          <input type="checkbox" name="unstar_freshrss" value="1" checked style="margin-right:0.25rem;">
+          <input type="checkbox" form="delete-form" name="unstar_freshrss" value="1" checked style="margin-right:0.25rem;">
           {{ _("Unstar in FreshRSS") }}
         </label>
         {% endif %}
-        <button type="submit" class="btn btn-danger">{{ _("Delete") }}</button>
-      </form>
+        <button type="submit" form="delete-form" class="btn btn-danger">{{ _("Delete") }}</button>
+      </div>
       {% endif %}
     </div>
 
   </form>
+  {% if link %}
+  {# Hors du formulaire d'édition : HTML interdit les formulaires imbriqués, le
+     navigateur ignorait celui d'archivage et son bouton enregistrait le lien. #}
+  <form id="archive-form" action="/links/{{ link.id }}/archive" method="post" hidden>{{ csrf_input(request) }}</form>
+  <form id="delete-form" action="/links/{{ link.id }}/delete" method="post" hidden
+        data-confirm="{{ _("Delete this link?") }}">{{ csrf_input(request) }}</form>
+  {% endif %}
 </div>
 
 <script nonce="{{ request.state.nonce }}">

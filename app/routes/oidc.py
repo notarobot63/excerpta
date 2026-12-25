@@ -73,7 +73,7 @@ async def oidc_start(request: Request):
 
 
 @router.get("/auth/oidc/callback", dependencies=[Depends(rate_limit(10, 60))])
-async def oidc_callback(request: Request, session: Session = Depends(get_session)):
+async def oidc_callback(request: Request, session: Session = Depends(get_session, scope="function")):
     try:
         token = await _get_client().pocketid.authorize_access_token(request)
     except Exception:

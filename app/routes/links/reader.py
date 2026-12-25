@@ -95,6 +95,8 @@ async def extract_and_store_reader(session: Session, link: Link) -> Link:
     fresh = session.get(Link, link_id)
     if fresh is None:  # supprimé pendant l'extraction
         raise HTTPException(status_code=404)
+    if fresh.url != url:  # URL modifiée entre-temps : cette copie n'est plus la sienne
+        return fresh
     if data and data["html"]:
         fresh.reader_title = (data["title"] or fresh.title or "")[:500]
         fresh.reader_html = data["html"]
@@ -114,7 +116,7 @@ async def read_link(
     request: Request,
     link_id: int,
     user: User = Depends(get_current_user),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ):
     link = session.get(Link, link_id)
     if not link or link.user_id != user.id:

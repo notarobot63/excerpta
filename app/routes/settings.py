@@ -2,8 +2,10 @@ import asyncio
 import io
 import json
 import logging
+import time
 from datetime import datetime, timezone
 from typing import Optional
+from urllib.parse import urlsplit
 
 import qrcode
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Request, UploadFile
@@ -24,7 +26,8 @@ from ..templates_cfg import templates
 from ..utils import get_or_create_tags, refresh_link_fts, sidebar_data, slugify
 from .freshrss import forget_freshrss_folder, freshrss_folder
 from .links import (_archive_many, _assert_public_url, _fetch_and_update_meta,
-                     _safe_stream, _safe_url, refresh_links_meta)
+                     _safe_stream, _safe_url, _UnsafeRedirect, hostname_exists,
+                    refresh_links_meta)
 
 router = APIRouter()
 
@@ -61,6 +64,67 @@ def _import_folder(session: Session, user_id: int, path: tuple, cache: dict) -> 
     return parent_id
 
 
+# Liens importés par transaction. SQLite n'admet qu'un écrivain : une transaction
+# unique faisait attendre toutes les autres écritures pendant l'import entier.
+_IMPORT_BATCH = 50
+
+
+def _import_bookmarks(bind, user_id: int, html: str) -> tuple[list[tuple[int, str]], int]:
+    """Importe un fichier Netscape. Retourne les liens créés `(id, url)` et le
+    nombre d'entrées ignorées.
+
+    Exécuté dans un thread, avec sa propre session : sur la boucle d'événements,
+    un import de quelques milliers de favoris gelait toute l'application. Chaque
+    lot est validé séparément ; un import interrompu se reprend en renvoyant le
+    fichier, les liens déjà présents étant ignorés.
+    """
+    items = parse_bookmarks(html)[:10_000]
+    new_links: list[tuple[int, str]] = []
+    folder_cache: dict = {}
+    with Session(bind, expire_on_commit=False) as session:
+        for start in range(0, len(items), _IMPORT_BATCH):
+            batch = items[start:start + _IMPORT_BATCH]
+            # Verrou d'écriture pris avant de lire les URL existantes : un ajout
+            # simultané ne peut plus se glisser entre le contrôle et l'insertion.
+            session.execute(text("BEGIN IMMEDIATE"))
+            existing_urls = set(session.exec(
+                select(Link.url).where(Link.user_id == user_id, Link.url.in_([i["url"] for i in batch]))
+            ).all())
+            created: list[tuple[Link, list]] = []
+            for item in batch:
+                if item["url"] in existing_urls or not _safe_url(item["url"]):
+                    continue
+                existing_urls.add(item["url"])
+                link = Link(
+                    user_id=user_id,
+                    url=item["url"],
+                    title=item["title"],
+                    note=item["note"],
+                    description="",
+                    favicon_url=item["favicon_url"],
+                    folder_id=_import_folder(session, user_id, item["folder_path"], folder_cache),
+                    **({"created_at": item["created_at"], "updated_at": item["created_at"]}
+                       if item["created_at"] else {}),
+                )
+                session.add(link)
+                created.append((link, item["tags"]))
+            session.flush()
+            tagged = []
+            for link, names in created:
+                tags = get_or_create_tags(session, user_id, names)
+                session.add_all([LinkTagLink(link_id=link.id, tag_id=t.id) for t in tags])
+                if tags:  # sans étiquette, le déclencheur `links_ai` a déjà tout indexé
+                    tagged.append((link, tags))
+            session.flush()
+            for link, tags in tagged:
+                refresh_link_fts(session, link, tags)
+            session.commit()
+            new_links += [(link.id, link.url) for link, _ in created]
+            session.expunge_all()
+            time.sleep(0.02)  # laisse passer une écriture en attente
+    return new_links, len(items) - len(new_links)
+
+
 # ── Settings ──────────────────────────────────────────────────────────────────
 
 @router.get("/settings", response_class=HTMLResponse)
@@ -68,7 +132,7 @@ async def settings_page(
     request: Request,
     archiving: int = 0,
     user: User = Depends(get_current_user),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ):
     bookmarklet = (
         "javascript:(function(){"
@@ -103,7 +167,7 @@ async def save_public_page(
     public_page_title: str = Form("", max_length=100),
     public_slug: str = Form("", max_length=64),
     user: User = Depends(get_current_user),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ):
     user.public_page_title = public_page_title.strip() or "Liens publics"
 
@@ -134,7 +198,7 @@ async def save_organization(
     tags_enabled: Optional[str] = Form(None),
     folders_enabled: Optional[str] = Form(None),
     user: User = Depends(get_current_user),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ):
     user.tags_enabled = tags_enabled is not None
     user.folders_enabled = folders_enabled is not None
@@ -204,7 +268,7 @@ async def import_form(
     imported: Optional[int] = None,
     skipped: Optional[int] = None,
     user: User = Depends(get_current_user),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ):
     return templates.TemplateResponse(
         request,
@@ -224,7 +288,7 @@ async def import_links(
     background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
     user: User = Depends(get_current_user),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ):
     MAX = 10 * 1024 * 1024
     content = await file.read(MAX + 1)
@@ -235,54 +299,15 @@ async def import_links(
     if b"<!doctype" not in snippet and b"<html" not in snippet and b"<dl" not in snippet and b"<a href" not in snippet:
         from fastapi import HTTPException
         raise HTTPException(status_code=400, detail="Unrecognised format, a Netscape HTML file is expected")
-    items = parse_bookmarks(content.decode("utf-8", errors="replace"))[:10_000]
-
-    imported = skipped = 0
-    existing_urls = {
-        row[0]
-        for row in session.execute(
-            text("SELECT url FROM links WHERE user_id = :uid"), {"uid": user.id}
-        ).fetchall()
-    }
-
-    new_links: list[tuple[int, str]] = []
-    folder_cache: dict = {}
-
-    for item in items:
-        if item["url"] in existing_urls or not _safe_url(item["url"]):
-            skipped += 1
-            continue
-
-        link = Link(
-            user_id=user.id,
-            url=item["url"],
-            title=item["title"],
-            note=item["note"],
-            description="",
-            favicon_url=item["favicon_url"],
-            folder_id=_import_folder(session, user.id, item["folder_path"], folder_cache),
-            **({"created_at": item["created_at"], "updated_at": item["created_at"]}
-               if item["created_at"] else {}),
-        )
-        session.add(link)
-        session.flush()
-
-        tags = get_or_create_tags(session, user.id, item["tags"])
-        for t in tags:
-            session.add(LinkTagLink(link_id=link.id, tag_id=t.id))
-        session.flush()
-
-        refresh_link_fts(session, link, tags)
-        existing_urls.add(item["url"])
-        imported += 1
-        new_links.append((link.id, link.url))
-
-    session.commit()
+    user_id, bind = user.id, session.get_bind()
+    session.close()
+    new_links, skipped = await asyncio.to_thread(
+        _import_bookmarks, bind, user_id, content.decode("utf-8", errors="replace"))
 
     if new_links:
         background_tasks.add_task(refresh_links_meta, new_links)
 
-    return RedirectResponse(url=f"/settings/import?imported={imported}&skipped={skipped}", status_code=303)
+    return RedirectResponse(url=f"/settings/import?imported={len(new_links)}&skipped={skipped}", status_code=303)
 
 
 # ── Purge FreshRSS ────────────────────────────────────────────────────────────
@@ -290,7 +315,7 @@ async def import_links(
 @router.post("/settings/purge-freshrss", dependencies=[Depends(rate_limit(3, 3600))])
 async def purge_freshrss(
     user: User = Depends(get_current_user),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ):
     config = session.exec(select(FreshRSSConfig).where(FreshRSSConfig.user_id == user.id)).first()
     if config:
@@ -327,7 +352,7 @@ async def purge_freshrss(
 @router.post("/settings/rebuild-fts", dependencies=[Depends(rate_limit(3, 3600))])
 async def rebuild_fts(
     user: User = Depends(get_current_user),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ):
     links = list(session.exec(select(Link).where(Link.user_id == user.id)).all())
     session.execute(
@@ -349,7 +374,7 @@ async def rebuild_fts(
 @router.post("/settings/purge-all", dependencies=[Depends(rate_limit(1, 3600))])
 async def purge_all(
     user: User = Depends(get_current_user),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ):
     session.execute(text("DELETE FROM link_tags WHERE link_id IN (SELECT id FROM links WHERE user_id = :uid)"), {"uid": user.id})
     # L'index FTS est vidé par le déclencheur `links_ad`.
@@ -366,7 +391,7 @@ async def purge_all(
 @router.get("/settings/export")
 async def export_links(
     user: User = Depends(get_current_user),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ):
     links = list(session.exec(select(Link).where(Link.user_id == user.id).order_by(Link.created_at.desc())).all())
     folders = list(session.exec(select(Folder).where(Folder.user_id == user.id)).all())
@@ -392,6 +417,10 @@ _check_jobs: dict[int, dict] = {}  # user_id → {total, done, running}
 _AMBIGUOUS_CODES = {401, 403, 405, 406, 429}
 
 
+class _Unverifiable(Exception):
+    """URL que le serveur s'interdit de contacter : ni valide, ni cassée."""
+
+
 async def _check_status(method: str, url: str) -> int:
     """Code de statut final, redirections revalidées saut par saut.
 
@@ -401,20 +430,29 @@ async def _check_status(method: str, url: str) -> int:
     pages.
     """
     if not await _assert_public_url(url):
-        raise ValueError("URL non autorisée (SSRF)")
+        if await hostname_exists(urlsplit(url).hostname or "") is False:
+            raise ValueError("Unknown host")
+        raise _Unverifiable("URL not checked (private address, non-standard port or DNS failure)")
     async with _safe_stream(method, url, timeout=10, headers=_CHECKER_HEADERS) as resp:
         return resp.status_code
 
 
 async def _check_url(url: str) -> dict:
+    """`broken` vaut None quand rien n'a pu être vérifié : une panne DNS ou un port
+    non standard faisait passer des liens valides pour cassés, sur une page qui
+    propose de tout supprimer."""
     try:
         status = await _check_status("HEAD", url)
         if status in _AMBIGUOUS_CODES or status >= 400:
             status = await _check_status("GET", url)
         broken = status >= 400 and status not in _AMBIGUOUS_CODES
         return {"status": status, "broken": broken, "error": None}
+    except (_Unverifiable, _UnsafeRedirect) as e:
+        return {"status": None, "broken": None, "error": str(e)[:100]}
     except Exception as e:
-        return {"status": None, "broken": True, "error": str(e)[:100]}
+        # Le résolveur a pu tomber après la mise en cache du nom.
+        unknown = await hostname_exists(urlsplit(url).hostname or "") is None
+        return {"status": None, "broken": None if unknown else True, "error": str(e)[:100]}
 
 
 # Vérifications simultanées, et durée maximale d'une vérification (HEAD puis
@@ -477,7 +515,7 @@ def _count_links(session: Session, user_id: int, *conditions) -> int:
 @router.get("/settings/check-links/status")
 async def check_links_status(
     user: User = Depends(get_current_user),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ):
     job = _check_jobs.get(user.id, {"total": 0, "done": 0, "running": False})
     broken_count = _count_links(session, user.id, Link.is_broken == True)  # noqa: E712
@@ -495,7 +533,7 @@ async def check_links_status(
 async def check_links_form(
     request: Request,
     user: User = Depends(get_current_user),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ):
     job = _check_jobs.get(user.id, {"total": 0, "done": 0, "running": False})
     broken = list(session.exec(select(Link).where(Link.user_id == user.id, Link.is_broken == True)).all())
@@ -509,6 +547,8 @@ async def check_links_form(
             "job": job,
             "broken": broken,
             "checked_count": checked_count,
+            "unverified_count": _count_links(
+                session, user.id, Link.last_checked_at != None, Link.is_broken == None),  # noqa: E711
             "total_count": total_count,
             **sidebar_data(session, user.id),
         },
@@ -550,7 +590,7 @@ async def _archive_all_job(user_id: int, link_ids: list[int]) -> None:
 async def archive_all(
     background_tasks: BackgroundTasks,
     user: User = Depends(get_current_user),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ):
     if user.id in _archive_running:
         pending = session.execute(

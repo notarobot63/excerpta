@@ -13,7 +13,7 @@ from ..demo import demo_rate_limit
 from ..models import Folder, FreshRSSConfig, User
 from ..templates_cfg import templates
 from ..utils import build_folder_tree, creates_cycle, folder_alpha_key, sidebar_data
-from .freshrss import forget_freshrss_folder, freshrss_folder
+from .freshrss import forget_freshrss_folder, freshrss_folder, unstar_in_background
 
 router = APIRouter()
 
@@ -78,7 +78,7 @@ def _validate_parent(session: Session, parent_id: Optional[int], user_id: int, e
 async def list_folders(
     request: Request,
     user: User = Depends(get_current_user),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ):
     sd = sidebar_data(session, user.id)
     return templates.TemplateResponse(
@@ -92,7 +92,7 @@ async def list_folders(
 async def add_form(
     request: Request,
     user: User = Depends(get_current_user),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ):
     sd = sidebar_data(session, user.id)
     return templates.TemplateResponse(
@@ -110,7 +110,7 @@ async def add_folder(
     is_public: Optional[str] = Form(default=None),
     parent_id: Optional[str] = Form(default=None),
     user: User = Depends(get_current_user),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ):
     name = _validate_name(name)
     pid = int(parent_id) if parent_id and parent_id.strip().isdigit() else None
@@ -136,7 +136,7 @@ async def edit_form(
     request: Request,
     folder_id: int,
     user: User = Depends(get_current_user),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ):
     folder = session.get(Folder, folder_id)
     if not folder or folder.user_id != user.id:
@@ -156,7 +156,7 @@ async def edit_folder(
     is_public: Optional[str] = Form(default=None),
     parent_id: Optional[str] = Form(default=None),
     user: User = Depends(get_current_user),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ):
     folder = session.get(Folder, folder_id)
     if not folder or folder.user_id != user.id:
@@ -178,7 +178,7 @@ async def rename_folder(
     folder_id: int,
     body: RenameFolderBody,
     user: User = Depends(get_current_user),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ):
     folder = session.get(Folder, folder_id)
     if not folder or folder.user_id != user.id:
@@ -193,7 +193,7 @@ async def rename_folder(
 @router.post("/folders/sort-alpha")
 async def sort_folders_alpha(
     user: User = Depends(get_current_user),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ):
     """Réordonne les dossiers A→Z par groupe de frères (action ponctuelle)."""
     folders = list(session.exec(select(Folder).where(Folder.user_id == user.id)).all())
@@ -214,12 +214,16 @@ async def delete_folder(
     folder_id: int,
     delete_links: str = Form("0"),
     user: User = Depends(get_current_user),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ):
     folder = session.get(Folder, folder_id)
     if not folder or folder.user_id != user.id:
         raise HTTPException(status_code=404)
+    item_ids: list = []
     if delete_links == "1":
+        item_ids = [r[0] for r in session.execute(
+            text("SELECT freshrss_item_id FROM links WHERE folder_id = :id AND user_id = :uid"),
+            {"id": folder_id, "uid": user.id})]
         # Associations d'abord : `link_tags` référence `links` sans cascade, et
         # un seul lien étiqueté faisait échouer la suppression (contrainte de
         # clé étrangère, erreur 500). L'index FTS suit par le déclencheur.
@@ -237,6 +241,7 @@ async def delete_folder(
     forget_freshrss_folder(session, user.id, {folder_id})
     session.delete(folder)
     session.commit()
+    unstar_in_background(session, user.id, item_ids)
     return RedirectResponse(url="/folders", status_code=303)
 
 
@@ -251,7 +256,7 @@ class _ReorderItem(BaseModel):
 async def reorder_folders(
     request: Request,
     user: User = Depends(get_current_user),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ):
     """Reçoit [{id, parent_id, sort_order}, ...] et met à jour la position et le parent."""
     try:
