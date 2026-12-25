@@ -88,6 +88,7 @@
       body: JSON.stringify({ link_ids: ids, folder_id: folderId }),
     }).then(function(r) {
       if (r.ok) swapResults(location.pathname + location.search);
+      else if (r.status === 404) location.reload();  // dossier supprimé entre-temps
     });
   }
 
@@ -178,23 +179,41 @@
   }
 
   // ── Recherche temps réel + pagination AJAX ──────────────────────────────
+  var _swapping = null;
+  // Promesse résolue à true si la liste a été remplacée, à false si la requête a
+  // été dépassée par une plus récente, a échoué, ou mène ailleurs.
   function swapResults(url) {
+    if (_swapping) _swapping.abort();
+    var ctl = _swapping = new AbortController();
     var sep = url.indexOf('?') === -1 ? '?' : '&';
     // Annuler les requêtes proxy/img en cours avant de swapper (libère les connexions HTTP)
-    resultsEl.querySelectorAll('img[src]').forEach(function(img) { img.src = ''; });
-    return fetch(url + sep + 'partial=1', { headers: { 'X-Partial': '1' } })
-      .then(function(r) { return r.text(); })
+    resultsEl.querySelectorAll('img[src]').forEach(function(img) { img.removeAttribute('src'); });
+    return fetch(url + sep + 'partial=1', { headers: { 'X-Partial': '1' }, signal: ctl.signal })
+      .then(function(r) {
+        // Session expirée (redirection vers la connexion) ou erreur : la page
+        // entière, plutôt que son contenu injecté dans la liste.
+        if (!r.ok || r.redirected) { location.href = url; return null; }
+        return r.text();
+      })
       .then(function(html) {
+        if (html === null || ctl !== _swapping) return false;
         resultsEl.innerHTML = html;
         _selectedIds.clear();
         updateBulkBar();
         highlightResults();
         window.scrollTo({ top: 0, behavior: 'smooth' });
+        return true;
+      })
+      .catch(function(e) {
+        if (e.name !== 'AbortError') console.error(e);
+        return false;
       });
   }
 
   function navigateTo(url) {
-    swapResults(url).then(function() { history.pushState({ excerpta: true }, '', url); });
+    swapResults(url).then(function(done) {
+      if (done) history.pushState({ excerpta: true }, '', url);
+    });
   }
 
   var searchInput = document.querySelector('.search-input[name="q"]');

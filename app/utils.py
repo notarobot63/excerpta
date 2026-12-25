@@ -76,6 +76,23 @@ def get_or_create_tag(session: Session, user_id: int, name: str) -> Tag:
     return tag
 
 
+# Plus grand entier que SQLite sache stocker.
+MAX_DB_ID = 2**63 - 1
+
+
+def parse_id(raw) -> int | None:
+    """Identifiant reçu d'un formulaire ou d'un corps JSON, ou None s'il n'en est pas un.
+
+    `isdigit()` acceptait « ² », que `int()` refuse, et rien ne bornait la valeur :
+    les deux finissaient en erreur 500.
+    """
+    value = str(raw).strip()
+    if not value.isdecimal() or len(value) > 19:
+        return None
+    number = int(value)
+    return number if number <= MAX_DB_ID else None
+
+
 def get_or_create_tags(session: Session, user_id: int, names) -> list[Tag]:
     """Étiquettes normalisées (sans espaces de bordure, en minuscules) et sans doublon.
 

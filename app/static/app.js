@@ -15,9 +15,12 @@ document.addEventListener('DOMContentLoaded', function () {
   // Toggle vue liste / grille
   var VIEW_KEY = 'excerpta-view';
   function applyView(v) {
+    // Classe portée par le conteneur : #results survit à la recherche et à la
+    // pagination, qui remplacent .links-list.
     var list = document.querySelector('.links-list');
-    if (!list) return;
-    list.classList.toggle('view-grid', v === 'grid');
+    var box = document.getElementById('results') || (list && list.parentElement);
+    if (!box) return;
+    box.classList.toggle('view-grid', v === 'grid');
     var btn = document.getElementById('view-toggle-btn');
     if (!btn) return;
     btn.querySelector('.icon-grid').style.display = v === 'grid' ? 'none' : '';
@@ -72,15 +75,16 @@ document.addEventListener('DOMContentLoaded', function () {
     }).catch(function() { card.classList.remove('link-deleting'); });
   });
 
-  // Broken favicons / thumbnails
-  document.querySelectorAll('img[data-hide-on-error]').forEach(function (img) {
-    img.addEventListener('error', function () {
-      var action = img.getAttribute('data-hide-on-error');
-      if (action === 'parent') img.parentElement.style.display = 'none';
-      else if (action === 'self') img.style.display = 'none';
-      else img.style.visibility = 'hidden';
-    });
-  });
+  // Broken favicons / thumbnails. `error` ne remonte pas : écoute en capture,
+  // pour couvrir aussi les images arrivées par la recherche ou la pagination.
+  document.addEventListener('error', function (e) {
+    var img = e.target;
+    if (!img || !img.matches || !img.matches('img[data-hide-on-error]')) return;
+    var action = img.getAttribute('data-hide-on-error');
+    if (action === 'parent') img.parentElement.style.display = 'none';
+    else if (action === 'self') img.style.display = 'none';
+    else img.style.visibility = 'hidden';
+  }, true);
 
   // Révéler la clé API
   var revealBtn = document.getElementById('reveal-apikey-btn');

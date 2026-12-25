@@ -327,6 +327,20 @@ def get_session():
         yield session
 
 
+def fail_interrupted_archives() -> None:
+    """Au démarrage, passe en échec les archivages interrompus par l'arrêt.
+
+    Les tâches de fond meurent avec le processus : un lien resté « pending »
+    affichait un sablier définitif, sans bouton pour réessayer. Suppose un seul
+    processus uvicorn, comme dans le Dockerfile.
+    """
+    from sqlalchemy import text as _text
+
+    with Session(engine) as session:
+        session.execute(_text("UPDATE links SET archive_status = 'failed' WHERE archive_status = 'pending'"))
+        session.commit()
+
+
 def cleanup_freshrss_tag() -> None:
     """Migration unique idempotente : retire le tag 'freshrss' (redondant avec
     le dossier FreshRSS) de tous les liens, supprime le tag, et rafraîchit le

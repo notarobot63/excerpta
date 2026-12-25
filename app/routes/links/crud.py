@@ -9,6 +9,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, Form, HTTPException, Re
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from sqlalchemy import func, text
 from sqlalchemy.exc import IntegrityError
+from pydantic import BaseModel
 from sqlmodel import Session, select
 
 from ...auth import get_current_user
@@ -19,8 +20,8 @@ from ...demo import (assert_link_quota, demo_active, demo_rate_limit,
 from ...models import Folder, Link, LinkTagLink, Tag, User
 from ...ratelimit import rate_limit
 from ...templates_cfg import templates
-from ...utils import (descendant_folder_ids, get_or_create_tags, refresh_link_fts,
-                      safe_next, sidebar_data)
+from ...utils import (descendant_folder_ids, get_or_create_tags, parse_id,
+                      refresh_link_fts, safe_next, sidebar_data)
 from .archive import _wayback_archive
 from .constants import MAX_DESC_LEN, MAX_NOTE_LEN, MAX_TAGS_PER_LINK, MAX_TITLE_LEN, PER_PAGE
 from .enrichment import _fetch_and_update_meta, _fetch_meta
@@ -36,13 +37,45 @@ def _get_or_create_tags(session: Session, user_id: int, names: List[str]) -> Lis
 
 
 def _validate_folder_id(session: Session, user_id: int, raw: Optional[str]) -> Optional[int]:
-    if not raw or not raw.strip().isdigit():
+    fid = parse_id(raw)
+    if fid is None:
         return None
-    fid = int(raw)
     folder = session.exec(
         select(Folder).where(Folder.user_id == user_id, Folder.id == fid)
     ).first()
     return fid if folder else None
+
+
+def _target_folder_id(session: Session, user_id: int, raw: int | str | None) -> Optional[int]:
+    """Dossier de destination d'un déplacement ; vide = racine.
+
+    Un dossier supprimé entre-temps donne un 404 : le confondre avec « aucun
+    dossier » renvoyait les liens à la racine et les désétoilait sur FreshRSS.
+    """
+    if not raw:
+        return None
+    fid = _validate_folder_id(session, user_id, str(raw))
+    if fid is None:
+        raise HTTPException(status_code=404, detail="Folder not found")
+    return fid
+
+
+class MoveBody(BaseModel):
+    folder_id: int | str | None = None
+
+
+class BulkMoveBody(MoveBody):
+    link_ids: list[int | str] | None = None
+
+
+class BulkTagBody(BaseModel):
+    link_ids: list[int | str] | None = None
+    tags: str = ""
+
+
+def _parse_ids(values) -> list[int]:
+    """Identifiants valides de la liste ; le reste est ignoré."""
+    return [i for i in map(parse_id, values or []) if i is not None]
 
 
 def _fts_escape(q: str) -> str:
@@ -388,6 +421,9 @@ async def edit_link(
     link.is_public = False if demo else (is_public is not None)
     new_folder_id = (_validate_folder_id(session, user.id, folder_id)
                      if "folder_id" in submitted else old_folder_id)
+    if new_folder_id is None and folder_id and folder_id.strip():
+        # Dossier choisi supprimé entre-temps : le lien reste où il était.
+        new_folder_id = old_folder_id
     link.folder_id = new_folder_id
     link.updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
     if url_changed:
@@ -458,7 +494,7 @@ async def bulk_delete_links(
     session: Session = Depends(get_session, scope="function"),
 ):
     form = await request.form()
-    link_ids = [int(v) for v in form.getlist("link_ids") if str(v).isdigit()]
+    link_ids = _parse_ids(form.getlist("link_ids"))
     return_to = str(form.get("return_to", "/"))
     if link_ids:
         links = session.exec(select(Link).where(Link.id.in_(link_ids), Link.user_id == user.id)).all()
@@ -513,18 +549,16 @@ def _unstar_leaving_freshrss(
 @router.post("/links/{link_id}/move")
 async def move_link(
     link_id: int,
-    request: Request,
+    body: MoveBody,
     user: User = Depends(get_current_user),
     session: Session = Depends(get_session, scope="function"),
 ):
     link = session.get(Link, link_id)
     if not link or link.user_id != user.id:
         raise HTTPException(status_code=404)
-    body = await request.json()
-    raw_fid = body.get("folder_id")
     old_folder_id = link.folder_id
     item_id = link.freshrss_item_id
-    new_folder_id = _validate_folder_id(session, user.id, str(raw_fid)) if raw_fid else None
+    new_folder_id = _target_folder_id(session, user.id, body.folder_id)
     link.folder_id = new_folder_id
     session.add(link)
     session.commit()
@@ -536,14 +570,12 @@ async def move_link(
 
 @router.post("/links/bulk-move")
 async def bulk_move_links(
-    request: Request,
+    body: BulkMoveBody,
     user: User = Depends(get_current_user),
     session: Session = Depends(get_session, scope="function"),
 ):
-    body = await request.json()
-    link_ids = [int(v) for v in (body.get("link_ids") or []) if str(v).isdigit()]
-    raw_fid = body.get("folder_id")
-    new_folder_id = _validate_folder_id(session, user.id, str(raw_fid)) if raw_fid else None
+    link_ids = _parse_ids(body.link_ids)
+    new_folder_id = _target_folder_id(session, user.id, body.folder_id)
     if link_ids:
         links = session.exec(
             select(Link).where(Link.id.in_(link_ids), Link.user_id == user.id)
@@ -562,7 +594,7 @@ async def bulk_move_links(
 
 @router.post("/links/bulk-tag", dependencies=[Depends(demo_rate_limit(60, 3600))])
 async def bulk_tag_links(
-    request: Request,
+    body: BulkTagBody,
     user: User = Depends(get_current_user),
     session: Session = Depends(get_session, scope="function"),
 ):
@@ -570,9 +602,8 @@ async def bulk_tag_links(
     union avec les tags existants de chaque lien, jamais un remplacement — un
     "replace" en masse sur des liens ayant des tags différents serait
     destructeur et surprenant, contrairement à l'édition d'un lien seul)."""
-    body = await request.json()
-    link_ids = [int(v) for v in (body.get("link_ids") or []) if str(v).isdigit()]
-    tag_names = [t.strip() for t in str(body.get("tags", "")).split(",") if t.strip()][:MAX_TAGS_PER_LINK]
+    link_ids = _parse_ids(body.link_ids)
+    tag_names = [t.strip() for t in body.tags.split(",") if t.strip()][:MAX_TAGS_PER_LINK]
     if link_ids and tag_names:
         new_tags = _get_or_create_tags(session, user.id, tag_names)
         links = session.exec(

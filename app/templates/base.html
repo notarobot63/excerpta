@@ -307,6 +307,7 @@
 
 <script nonce="{{ request.state.nonce }}">
 var LBL_CONFIRM_DELETE_TAG = {{ _("Delete the tag #{tag}?")|tojson }};
+var LBL_TAG_NO_COMMA = {{ _("A tag name cannot contain a comma.")|tojson }};
 
 function sidebarTag() {
   return {
@@ -319,6 +320,7 @@ function sidebarTag() {
     async save() {
       var name = this.editName.trim();
       if (!name || name === this.currentName) { this.cancel(); return; }
+      if (name.indexOf(',') !== -1) { window.alert(LBL_TAG_NO_COMMA); return; }
       var csrf = document.querySelector('input[name="csrf_token"]');
       var r = await fetch('/tags/' + this.id + '/rename', {
         method: 'POST',

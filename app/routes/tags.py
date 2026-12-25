@@ -76,6 +76,10 @@ async def rename_tag(
     new_name = body.name.strip().lower()
     if not new_name:
         raise HTTPException(status_code=422, detail="Empty name")
+    if "," in new_name:
+        # La virgule sépare les étiquettes dans le formulaire d'édition : celle-ci
+        # serait coupée en deux au prochain enregistrement du lien.
+        raise HTTPException(status_code=422, detail="A tag name cannot contain a comma")
     existing = session.exec(
         select(Tag).where(Tag.user_id == user.id, Tag.name == new_name)
     ).first()

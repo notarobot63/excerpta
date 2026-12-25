@@ -22,6 +22,8 @@ from urllib.parse import urlparse
 from .utils import build_folder_tree
 
 MAX_FOLDER_NAME_LEN = 200
+# Reconnu à l'import : signale que la virgule est le seul séparateur d'étiquettes.
+_EXPORT_TITLE = "<TITLE>Excerpta Export</TITLE>"
 
 
 def _parse_add_date(raw: str) -> datetime | None:
@@ -41,8 +43,9 @@ def _parse_add_date(raw: str) -> datetime | None:
 
 
 class _BookmarkParser(HTMLParser):
-    def __init__(self) -> None:
+    def __init__(self, own_export: bool = False) -> None:
         super().__init__(convert_charrefs=True)
+        self._own_export = own_export
         self.items: list[dict] = []
         self._path: list[str] = []          # dossiers ouverts, de la racine au courant
         self._dl_opened_folder: list[bool] = []  # par <DL> ouvert : a-t-il empilé un dossier ?
@@ -110,10 +113,13 @@ class _BookmarkParser(HTMLParser):
         if not href.startswith("http"):
             self._last_item = None
             return
-        tags: list[str] = []
-        # Sépare par virgule puis par espace (tags Linkding parfois multi-mots)
-        for part in (attrs.get("tags") or attrs.get("tag") or "").split(","):
-            tags.extend(w.lower() for w in part.split() if w.strip())
+        # La virgule sépare les étiquettes. Sans virgule, certains outils séparent
+        # par des espaces ; nos propres exports, jamais : « machine learning » y
+        # est une seule étiquette.
+        raw_tags = attrs.get("tags") or attrs.get("tag") or ""
+        by_comma = self._own_export or "," in raw_tags
+        parts = raw_tags.split(",") if by_comma else raw_tags.split()
+        tags = [" ".join(p.split()).lower() for p in parts if p.strip()]
         folder_path = tuple(
             name[:MAX_FOLDER_NAME_LEN] for name in self._path if name
         )
@@ -137,7 +143,7 @@ class _BookmarkParser(HTMLParser):
 def parse_bookmarks(html: str) -> list[dict]:
     """Favoris d'un fichier Netscape : url, title, tags, note, favicon_url,
     folder_path (tuple des noms de dossiers, de la racine au plus profond)."""
-    parser = _BookmarkParser()
+    parser = _BookmarkParser(own_export=_EXPORT_TITLE in html[:2000])
     parser.feed(html)
     parser.close()
     return parser.items
@@ -156,7 +162,7 @@ def build_bookmarks(links: list, folders: list) -> str:
     lines = [
         "<!DOCTYPE NETSCAPE-Bookmark-file-1>",
         '<META HTTP-EQUIV="Content-Type" CONTENT="text/html; charset=UTF-8">',
-        "<TITLE>Excerpta Export</TITLE>",
+        _EXPORT_TITLE,
         "<H1>Bookmarks</H1>",
         "<DL><p>",
     ]

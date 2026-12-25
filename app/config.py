@@ -20,7 +20,7 @@ class Settings(BaseSettings):
     app_name: str = "Excerpta"
     admin_email: str = ""
     require_verified_email: bool = True  # n'accorde l'admin qu'à un email vérifié par l'IdP
-    freshrss_sync_interval: int = 30  # minutes entre chaque sync automatique
+    freshrss_sync_interval: int = 30  # minutes entre chaque sync automatique ; 0 = désactivée
     encryption_key: str = ""  # Clé Fernet dédiée (indépendante de secret_key)
     session_cookie_secure: bool = True  # flag Secure sur le cookie de session
     testing: bool = False  # autorise le host "testserver" (TestClient Starlette)

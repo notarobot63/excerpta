@@ -159,6 +159,10 @@ msgstr "Ajouter"
 msgid "Delete the tag #{tag}?"
 msgstr "Supprimer le tag #{tag} ?"
 
+#: app/templates/base.html:310
+msgid "A tag name cannot contain a comma."
+msgstr "Le nom d'un tag ne peut pas contenir de virgule."
+
 #: app/templates/admin/dashboard.html:9 app/templates/admin/user_detail.html:9
 #: app/templates/admin/users.html:2 app/templates/admin/users.html:6
 msgid "Users"

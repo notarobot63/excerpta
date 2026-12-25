@@ -36,7 +36,7 @@ GIT_COMMIT=$(git describe --tags --always | sed 's/^v//') docker compose up --bu
 | `OIDC_CLIENT_ID` | Yes | OIDC application client ID |
 | `OIDC_CLIENT_SECRET` | Yes | OIDC application client secret |
 | `OIDC_ISSUER` | Yes | OIDC issuer URL (e.g. `https://auth.example.com`) |
-| `FRESHRSS_SYNC_INTERVAL` | No | FreshRSS sync interval in minutes (default: 30) |
+| `FRESHRSS_SYNC_INTERVAL` | No | FreshRSS sync interval in minutes (default: 30; 0 disables the automatic sync) |
 
 ## Reverse proxy
 

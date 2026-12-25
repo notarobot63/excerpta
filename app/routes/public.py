@@ -1,7 +1,8 @@
+import re
 from datetime import timezone
 from email.utils import format_datetime
 from typing import Optional
-from xml.sax.saxutils import escape as xml_escape
+from xml.sax.saxutils import escape
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, Response
@@ -18,6 +19,14 @@ router = APIRouter()
 
 # Plafond de liens rendus sur une page publique (anti-DoS sur route anonyme).
 _PUBLIC_MAX_LINKS = 500
+
+
+# Caractères interdits en XML 1.0, même échappés : un seul rend le flux illisible.
+_XML_FORBIDDEN = re.compile("[^\t\n\r\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
+
+
+def xml_escape(value: str) -> str:
+    return escape(_XML_FORBIDDEN.sub("", value))
 
 
 def _get_public_owner(session: Session, slug: str) -> User:

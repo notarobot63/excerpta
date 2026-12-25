@@ -11,14 +11,6 @@ from app.models import Folder, Link, LinkTagLink, Tag, User
 from app.routes.links import crud as crud_mod
 
 
-class _FakeRequest:
-    def __init__(self, json_body):
-        self._json = json_body
-
-    async def json(self):
-        return self._json
-
-
 def _make_user(session, sub="u1"):
     user = User(oidc_sub=sub, email=f"{sub}@e.com", public_slug=sub)
     session.add(user)
@@ -46,8 +38,8 @@ def test_bulk_move_deplace_les_liens_selectionnes(session):
     l1 = _make_link(session, user, "https://example.com/a")
     l2 = _make_link(session, user, "https://example.com/b")
 
-    req = _FakeRequest({"link_ids": [l1.id, l2.id], "folder_id": folder.id})
-    result = asyncio.run(crud_mod.bulk_move_links(req, user=user, session=session))
+    body = crud_mod.BulkMoveBody(**{"link_ids": [l1.id, l2.id], "folder_id": folder.id})
+    result = asyncio.run(crud_mod.bulk_move_links(body, user=user, session=session))
     assert result == {"ok": True, "folder_id": folder.id}
 
     session.refresh(l1)
@@ -64,8 +56,8 @@ def test_bulk_move_vers_aucun_dossier(session):
     session.refresh(folder)
     link = _make_link(session, user, "https://example.com/a", folder_id=folder.id)
 
-    req = _FakeRequest({"link_ids": [link.id], "folder_id": None})
-    asyncio.run(crud_mod.bulk_move_links(req, user=user, session=session))
+    body = crud_mod.BulkMoveBody(**{"link_ids": [link.id], "folder_id": None})
+    asyncio.run(crud_mod.bulk_move_links(body, user=user, session=session))
 
     session.refresh(link)
     assert link.folder_id is None
@@ -80,8 +72,8 @@ def test_bulk_move_ignore_les_liens_dautres_utilisateurs(session):
     session.refresh(folder)
     other_link = _make_link(session, other, "https://example.com/x")
 
-    req = _FakeRequest({"link_ids": [other_link.id], "folder_id": folder.id})
-    asyncio.run(crud_mod.bulk_move_links(req, user=user, session=session))
+    body = crud_mod.BulkMoveBody(**{"link_ids": [other_link.id], "folder_id": folder.id})
+    asyncio.run(crud_mod.bulk_move_links(body, user=user, session=session))
 
     session.refresh(other_link)
     assert other_link.folder_id is None  # appartient à un autre utilisateur, non affecté
@@ -108,8 +100,8 @@ def test_bulk_tag_ajoute_sans_dupliquer(session):
     session.add(LinkTagLink(link_id=l1.id, tag_id=existing_tag.id))
     session.commit()
 
-    req = _FakeRequest({"link_ids": [l1.id, l2.id], "tags": "lecture, python"})
-    result = asyncio.run(crud_mod.bulk_tag_links(req, user=user, session=session))
+    body = crud_mod.BulkTagBody(**{"link_ids": [l1.id, l2.id], "tags": "lecture, python"})
+    result = asyncio.run(crud_mod.bulk_tag_links(body, user=user, session=session))
     assert result["ok"] is True
 
     assert _tag_names(session, l1.id) == {"lecture", "python"}  # pas de doublon sur "lecture"
@@ -121,8 +113,8 @@ def test_bulk_tag_ignore_les_liens_dautres_utilisateurs(session):
     other = _make_user(session, "u2")
     other_link = _make_link(session, other, "https://example.com/x")
 
-    req = _FakeRequest({"link_ids": [other_link.id], "tags": "python"})
-    asyncio.run(crud_mod.bulk_tag_links(req, user=user, session=session))
+    body = crud_mod.BulkTagBody(**{"link_ids": [other_link.id], "tags": "python"})
+    asyncio.run(crud_mod.bulk_tag_links(body, user=user, session=session))
 
     assert _tag_names(session, other_link.id) == set()
 
@@ -131,8 +123,8 @@ def test_bulk_tag_sans_tags_ne_fait_rien(session):
     user = _make_user(session)
     link = _make_link(session, user, "https://example.com/a")
 
-    req = _FakeRequest({"link_ids": [link.id], "tags": ""})
-    result = asyncio.run(crud_mod.bulk_tag_links(req, user=user, session=session))
+    body = crud_mod.BulkTagBody(**{"link_ids": [link.id], "tags": ""})
+    result = asyncio.run(crud_mod.bulk_tag_links(body, user=user, session=session))
     assert result == {"ok": True, "tags": []}
     assert _tag_names(session, link.id) == set()
 
@@ -177,8 +169,8 @@ def test_bulk_move_hors_freshrss_desetoile_en_un_seul_lot(session, monkeypatch):
     monkeypatch.setattr(crud_mod, "spawn", lambda coro, name=None: spawned.append(coro))
 
     ids = [lk.id for lk in importes] + [manuel.id]
-    req = _FakeRequest({"link_ids": ids, "folder_id": autre.id})
-    asyncio.run(crud_mod.bulk_move_links(req, user=user, session=session))
+    body = crud_mod.BulkMoveBody(**{"link_ids": ids, "folder_id": autre.id})
+    asyncio.run(crud_mod.bulk_move_links(body, user=user, session=session))
 
     assert len(spawned) == 1
     asyncio.run(spawned[0])
@@ -202,6 +194,6 @@ def test_bulk_move_dans_le_dossier_freshrss_ne_desetoile_rien(session, monkeypat
 
     spawned = []
     monkeypatch.setattr(crud_mod, "spawn", lambda coro, name=None: spawned.append(coro))
-    req = _FakeRequest({"link_ids": [lk.id], "folder_id": fr_folder.id})
-    asyncio.run(crud_mod.bulk_move_links(req, user=user, session=session))
+    body = crud_mod.BulkMoveBody(**{"link_ids": [lk.id], "folder_id": fr_folder.id})
+    asyncio.run(crud_mod.bulk_move_links(body, user=user, session=session))
     assert spawned == []

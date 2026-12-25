@@ -15,14 +15,6 @@ from app.routes import settings as settings_routes
 from app.routes.links import crud
 
 
-class _FakeRequest:
-    def __init__(self, json_body=None):
-        self._json = json_body
-
-    async def json(self):
-        return self._json
-
-
 def _user(session):
     user = User(oidc_sub="dup", public_slug="dup")
     session.add(user)
@@ -52,8 +44,8 @@ def test_ajout_groupe_avec_doublons(session):
     session.add(link)
     session.commit()
 
-    req = _FakeRequest({"link_ids": [link.id], "tags": "Rust, rust"})
-    asyncio.run(crud.bulk_tag_links(req, user=user, session=session))
+    body = crud.BulkTagBody(**{"link_ids": [link.id], "tags": "Rust, rust"})
+    asyncio.run(crud.bulk_tag_links(body, user=user, session=session))
     session.refresh(link)
     assert _tag_names(link) == ["rust"]
 

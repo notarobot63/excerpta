@@ -12,7 +12,7 @@ from ..database import get_session
 from ..demo import demo_rate_limit
 from ..models import Folder, FreshRSSConfig, User
 from ..templates_cfg import templates
-from ..utils import build_folder_tree, creates_cycle, folder_alpha_key, sidebar_data
+from ..utils import build_folder_tree, creates_cycle, folder_alpha_key, parse_id, sidebar_data
 from .freshrss import forget_freshrss_folder, freshrss_folder, unstar_in_background
 
 router = APIRouter()
@@ -113,7 +113,7 @@ async def add_folder(
     session: Session = Depends(get_session, scope="function"),
 ):
     name = _validate_name(name)
-    pid = int(parent_id) if parent_id and parent_id.strip().isdigit() else None
+    pid = parse_id(parent_id)
     # sort_order = dernier parmi les frères
     siblings = list(session.exec(
         select(Folder).where(Folder.user_id == user.id, Folder.parent_id == pid)
@@ -164,7 +164,7 @@ async def edit_folder(
     # Validé avant toute écriture, comme à la création : un envoi refusé ne
     # doit rien laisser derrière lui.
     new_name = _validate_name(name)
-    pid = int(parent_id) if parent_id and parent_id.strip().isdigit() else None
+    pid = parse_id(parent_id)
     _rename(session, folder, new_name)
     folder.is_public = is_public is not None
     folder.parent_id = _validate_parent(session, pid, user.id, exclude_id=folder_id)

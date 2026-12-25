@@ -18,7 +18,7 @@ from starlette.responses import PlainTextResponse
 from .auth import NotAuthenticated
 from .config import settings
 from .csrf import csrf_protect
-from .database import init_db, cleanup_freshrss_tag
+from .database import init_db, cleanup_freshrss_tag, fail_interrupted_archives
 from .demo import forbid_in_demo_dep
 from .i18n import LocaleMiddleware
 from . import models  # noqa: F401
@@ -81,6 +81,10 @@ async def _feed_import_loop():
 
 
 async def _freshrss_loop():
+    if settings.freshrss_sync_interval <= 0:
+        # Sans ce cas, la boucle tournait sans pause. La synchro manuelle reste possible.
+        logger.info("FRESHRSS_SYNC_INTERVAL <= 0: automatic FreshRSS sync disabled")
+        return
     await asyncio.sleep(60)  # délai initial au démarrage
     while True:
         try:
@@ -106,6 +110,7 @@ async def lifespan(app: FastAPI):
         links_set_client(http_client)
         init_db()
         cleanup_freshrss_tag()
+        fail_interrupted_archives()
         task = asyncio.create_task(_freshrss_loop())
         task_warmup = asyncio.create_task(warm_img_cache())
         task_feeds = asyncio.create_task(_feed_import_loop())
@@ -129,6 +134,16 @@ app = FastAPI(
     redoc_url=None,
     openapi_url=None,
 )
+
+
+@app.exception_handler(OverflowError)
+async def integer_out_of_range(request: Request, exc: OverflowError):
+    # Un identifiant au-delà de 64 bits (chemin, paramètre ou corps JSON) passe
+    # la validation `int` puis fait échouer SQLite : requête invalide, pas une panne.
+    logger.warning("Entier hors plage sur %s", request.url.path, exc_info=exc)
+    return JSONResponse(status_code=422, content={"detail": "Number out of range"})
+
+
 _allowed_host = urlparse(settings.base_url).hostname or "localhost"
 _extra_hosts = [h.strip() for h in settings.extra_allowed_hosts.split(",") if h.strip()]
 # "testserver" = host par défaut du TestClient Starlette. Autorisé uniquement

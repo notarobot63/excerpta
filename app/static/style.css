@@ -968,7 +968,7 @@ a.lang-picker-item:hover {
 .sidebar-add-btn:hover { color: var(--text); }
 
 /* ── Vue grille ── */
-.links-list.view-grid {
+.view-grid .links-list {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
   gap: 1rem;

@@ -181,8 +181,19 @@ class _PinnedBackend(httpcore.AsyncNetworkBackend):
         ips = [ipaddress.ip_address(str(i[4][0]).split("%")[0]) for i in infos]
         if not ips or any(_is_private_ip(ip) for ip in ips):
             raise httpcore.ConnectError(f"connexion refusée : {host} résout vers une adresse privée")
-        return await self._inner.connect_tcp(str(ips[0]), port, timeout=timeout,
-                                             local_address=local_address, socket_options=socket_options)
+        # Chaque adresse a sa chance (IPv6 annoncée mais sans route, serveur du
+        # lot en panne), le délai restant étant partagé entre celles à essayer.
+        addresses = list(dict.fromkeys(str(ip) for ip in ips))
+        deadline = None if timeout is None else time.monotonic() + timeout
+        for left in range(len(addresses), 0, -1):
+            share = None if deadline is None else max(deadline - time.monotonic(), 0.1) / left
+            try:
+                return await self._inner.connect_tcp(
+                    addresses[-left], port, timeout=share,
+                    local_address=local_address, socket_options=socket_options)
+            except (httpcore.ConnectError, httpcore.ConnectTimeout):
+                if left == 1:
+                    raise
 
     async def connect_unix_socket(self, *args, **kwargs):
         raise httpcore.ConnectError("socket unix refusé")

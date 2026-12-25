@@ -296,6 +296,15 @@ async def _sync_user(config: FreshRSSConfig, session: Session) -> int:
     auth = await _greader_auth(config.freshrss_url, config.freshrss_user, decrypt(config.freshrss_token))
     items = await _greader_starred(config.freshrss_url, auth)
 
+    candidate_urls = [u for u in (_extract_url(i) for i in items) if u]
+    if not candidate_urls:
+        # Rien d'étoilé : la synchro a bien eu lieu. Sorti avant la création du
+        # dossier, pour ne pas en recréer un vide à qui vient de le supprimer.
+        config.last_sync = datetime.now(timezone.utc).replace(tzinfo=None)
+        session.add(config)
+        session.commit()
+        return 0
+
     folder = freshrss_folder(session, config)
     if not folder:
         folder = Folder(user_id=config.user_id, name=config.group_name)
@@ -304,10 +313,6 @@ async def _sync_user(config: FreshRSSConfig, session: Session) -> int:
     if config.folder_id != folder.id:
         config.folder_id = folder.id
         session.add(config)
-
-    candidate_urls = [u for u in (_extract_url(i) for i in items) if u]
-    if not candidate_urls:
-        return 0
 
     params: dict = {"uid": config.user_id}
     for i, u in enumerate(candidate_urls):

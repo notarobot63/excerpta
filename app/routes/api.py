@@ -80,7 +80,8 @@ async def api_add_link(
         note=body.note,
         is_public=body.is_public,
         folder_id=validated_folder_id,
-        tag_names=body.tags,
+        # La virgule sépare les étiquettes partout ailleurs (formulaire, export).
+        tag_names=[t.strip() for raw in body.tags for t in raw.split(",") if t.strip()],
     )
 
     return {"id": link.id, "url": link.url, "title": link.title}

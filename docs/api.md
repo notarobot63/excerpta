@@ -91,7 +91,7 @@ curl -X POST https://your-instance.example.com/api/v1/links \
 | `url` | string | Link URL (required) |
 | `title` | string | Title (default: URL) |
 | `note` | string | Markdown note |
-| `tags` | array | List of tags |
+| `tags` | array | List of tags (a comma separates two tags) |
 | `folder_id` | int | Folder ID (optional, ignored if invalid) |
 | `is_public` | bool | Make the link public right away (default: false) |
 
