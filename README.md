@@ -143,7 +143,7 @@ GIT_COMMIT=$(git describe --tags --always | sed 's/^v//') docker compose up --bu
 | `EXTRA_ALLOWED_HOSTS` | No | Additional accepted hostnames, comma separated |
 | `SESSION_COOKIE_SECURE` | No | `Secure` flag on the session cookie (default: `true`). Set to `false` only for plain-HTTP access on a local network |
 | `REQUIRE_VERIFIED_EMAIL` | No | Only grant the admin role to an email the identity provider reports as verified (default: `true`) |
-| `FORWARDED_ALLOW_IPS` | No | Which source addresses may set the `X-Forwarded-*` headers, read by uvicorn (default: `*`). Narrow it to the reverse proxy address as soon as the container port is exposed on a shared network |
+| `FORWARDED_ALLOW_IPS` | No | Which source addresses may set the `X-Forwarded-*` headers, read by uvicorn (default: loopback and private networks). Narrow it to the reverse proxy address as soon as the container port is exposed on a shared network |
 
 ### Public Docker image
 
