@@ -23,8 +23,9 @@ def _fake_network(monkeypatch, module, html: str):
         url = _PAGE_URL
         charset_encoding = "utf-8"
         headers = {"content-type": "text/html; charset=utf-8"}
+        is_stream_consumed = False
 
-        async def aiter_bytes(self):
+        async def aiter_raw(self):
             yield html.encode()
 
     @asynccontextmanager

@@ -1,7 +1,7 @@
 from collections import defaultdict
-from typing import List, Optional
+from typing import Any, List, Optional
 
-from fastapi import APIRouter, Depends, Form, HTTPException, Request
+from fastapi import APIRouter, Body, Depends, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import text
@@ -254,13 +254,14 @@ class _ReorderItem(BaseModel):
 
 @router.post("/folders/reorder")
 async def reorder_folders(
-    request: Request,
+    # Corps en paramètre : lu avant l'ouverture de la session (voir bulk_delete_links).
+    items: Any = Body(),
     user: User = Depends(get_current_user),
     session: Session = Depends(get_session, scope="function"),
 ):
     """Reçoit [{id, parent_id, sort_order}, ...] et met à jour la position et le parent."""
     try:
-        body = [_ReorderItem.model_validate(i).model_dump() for i in await request.json()]
+        body = [_ReorderItem.model_validate(i).model_dump() for i in items]
     except (ValueError, TypeError):
         # Types non validés : un id en chaîne contournait creates_cycle et un
         # sort_order en chaîne cassait l'affichage de l'arborescence (500).

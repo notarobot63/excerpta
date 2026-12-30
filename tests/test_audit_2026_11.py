@@ -42,8 +42,9 @@ def test_fetch_meta_analyse_dans_un_thread_sur_un_prefixe(monkeypatch):
 
 class _Drip:
     headers: dict = {}
+    is_stream_consumed = False
 
-    async def aiter_bytes(self):
+    async def aiter_raw(self):
         while True:
             await asyncio.sleep(0.05)
             yield b"x"

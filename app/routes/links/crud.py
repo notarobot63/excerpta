@@ -490,14 +490,17 @@ async def delete_link(
 @router.post("/links/bulk-delete")
 async def bulk_delete_links(
     request: Request,
+    # En paramètres, et non par `await request.form()` : FastAPI lit alors le corps
+    # AVANT d'ouvrir la session. Sinon une quinzaine d'envois jamais terminés
+    # épuisaient le pool de connexions et gelaient l'application (audit 12-30).
+    link_ids: list[str] = Form(default=[]),
+    return_to: str = Form("/"),
     user: User = Depends(get_current_user),
     session: Session = Depends(get_session, scope="function"),
 ):
-    form = await request.form()
-    link_ids = _parse_ids(form.getlist("link_ids"))
-    return_to = str(form.get("return_to", "/"))
-    if link_ids:
-        links = session.exec(select(Link).where(Link.id.in_(link_ids), Link.user_id == user.id)).all()
+    ids = _parse_ids(link_ids)
+    if ids:
+        links = session.exec(select(Link).where(Link.id.in_(ids), Link.user_id == user.id)).all()
         item_ids = [lk.freshrss_item_id for lk in links]
         for lk in links:
             session.delete(lk)

@@ -5,16 +5,18 @@ comportement) : `_assert_public_url` doit être appelé avant toute requête
 sortante, `_safe_stream` revalide chaque saut de redirection.
 """
 import asyncio
+import codecs
 import ipaddress
 import logging
+import re
 import socket
 import time
+import zlib
 from contextlib import asynccontextmanager
 from urllib.parse import urlparse
 
 import httpcore
 import httpx
-from bs4 import UnicodeDammit
 
 logger = logging.getLogger("excerpta.links.net_guard")
 
@@ -43,11 +45,48 @@ class _UnsafeRedirect(Exception):
     """Redirection vers une cible que la garde SSRF refuse."""
 
 
+class _BoundedInflate:
+    """Décompression gzip ou deflate qui s'arrête à la limite demandée.
+
+    httpx décompresse chaque bloc reçu en entier avant de le rendre, et empile
+    autant de couches que l'en-tête en annonce : 492 octets en donnaient 200 Mio
+    avant que la taille ne soit regardée (audit 12-30).
+    """
+
+    def __init__(self, encoding: str):
+        self._raw_fallback = encoding == "deflate"
+        self._inflate = zlib.decompressobj(zlib.MAX_WBITS | 16 if encoding == "gzip" else zlib.MAX_WBITS)
+
+    def decode(self, data: bytes, limit: int) -> bytes:
+        try:
+            out = self._inflate.decompress(data, limit)
+        except zlib.error as exc:
+            if not self._raw_fallback:
+                raise httpx.DecodingError(str(exc)) from exc
+            # Certains serveurs envoient du deflate sans l'enveloppe zlib.
+            self._raw_fallback = False
+            self._inflate = zlib.decompressobj(-zlib.MAX_WBITS)
+            return self.decode(data, limit)
+        if data:
+            self._raw_fallback = False
+        return out
+
+
+def _content_decoder(resp: httpx.Response) -> _BoundedInflate | None:
+    # Un encodage inconnu est laissé tel quel, comme le fait httpx.
+    encodings = [e.strip().lower() for e in resp.headers.get("content-encoding", "").split(",")]
+    encodings = [e for e in encodings if e in ("gzip", "deflate")]
+    if len(encodings) > 1:
+        raise httpx.DecodingError("Stacked content encodings refused")
+    return _BoundedInflate(encodings[0]) if encodings else None
+
+
 async def _read_limited(resp: httpx.Response, max_bytes: int, deadline: float = _READ_DEADLINE) -> bytes:
     """Lit le corps d'une réponse httpx en streaming, en coupant à max_bytes.
 
     Rejette tôt via Content-Length si annoncé, sinon borne pendant la lecture.
     Un corps qui dépasse `deadline` secondes est traité comme trop gros.
+    La décompression se fait ici, bornée elle aussi à max_bytes.
     L'appelant doit avoir ouvert resp via client.stream(...).
     """
     cl = resp.headers.get("content-length")
@@ -60,7 +99,14 @@ async def _read_limited(resp: httpx.Response, max_bytes: int, deadline: float = 
     chunks: list[bytes] = []
     total = 0
     end = asyncio.get_running_loop().time() + deadline
-    async for chunk in resp.aiter_bytes():
+    if resp.is_stream_consumed:
+        # Corps déjà en mémoire et décodé (réponses construites par les tests).
+        decoder, stream = None, resp.aiter_bytes()
+    else:
+        decoder, stream = _content_decoder(resp), resp.aiter_raw()
+    async for chunk in stream:
+        if decoder:
+            chunk = decoder.decode(chunk, max_bytes - total + 1)
         total += len(chunk)
         if total > max_bytes or asyncio.get_running_loop().time() > end:
             raise _TooLarge()
@@ -68,21 +114,76 @@ async def _read_limited(resp: httpx.Response, max_bytes: int, deadline: float = 
     return b"".join(chunks)
 
 
+# Encodages du web, et eux seuls. Python en connaît d'autres, que la page pouvait
+# choisir : `punycode` se décode en temps quadratique (13 s pour 256 Kio) et
+# gelait toute l'application (audit 12-30).
+_WEB_CHARSETS = frozenset(codecs.lookup(name).name for name in (
+    "utf-8", "ascii", "cp1250", "cp1251", "cp1252", "cp1253", "cp1254", "cp1255", "cp1256", "cp1257",
+    "cp1258", "cp866", "cp874", "koi8-r", "koi8-u", "mac-roman", "mac-cyrillic",
+    *(f"iso8859-{n}" for n in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14, 15, 16)),
+    "shift_jis", "cp932", "euc_jp", "iso2022_jp", "euc_kr", "cp949", "gb2312", "gbk", "gb18030", "big5", "big5hkscs",
+    "utf-16", "utf-16-le", "utf-16-be",
+))
+_CHARSET_NAME_RE = re.compile(r"[A-Za-z0-9_:.\-]{1,40}")
+# Où chercher la déclaration : la norme HTML s'arrête à 1024 octets, on tolère plus.
+_CHARSET_WINDOW = 8192
+# Deux expressions linéaires. Celle de bs4 (UnicodeDammit) est cubique : plusieurs
+# minutes de calcul sur une page piégée, GIL tenu, donc même dans un thread.
+_META_TAG_RE = re.compile(rb"<meta\b([^>]{0,1024})", re.I)
+_META_CHARSET_RE = re.compile(rb"charset\s{0,8}=\s{0,8}[\"']?\s{0,8}([A-Za-z0-9_:.\-]{1,40})", re.I)
+_XML_ENCODING_RE = re.compile(rb"\s{0,64}<\?xml\b[^>]{0,200}?\bencoding\s{0,8}=\s{0,8}[\"']([A-Za-z0-9_:.\-]{1,40})", re.I)
+_BOMS = ((codecs.BOM_UTF8, "utf-8-sig"), (codecs.BOM_UTF16_LE, "utf-16"), (codecs.BOM_UTF16_BE, "utf-16"))
+
+
+def _web_charset(name: str | None) -> str | None:
+    """Codec Python du nom déclaré, ou None s'il n'est pas un encodage du web."""
+    if not name or not _CHARSET_NAME_RE.fullmatch(name):
+        return None
+    try:
+        codec = codecs.lookup(name).name
+    except LookupError:
+        return None
+    return codec if codec in _WEB_CHARSETS else None
+
+
+def _declared_charset(body: bytes) -> str | None:
+    """Encodage déclaré dans le document lui-même (`<?xml ?>` ou `<meta>`)."""
+    head = body[:_CHARSET_WINDOW]
+    declared = _XML_ENCODING_RE.match(head)
+    if not declared:
+        for tag in _META_TAG_RE.finditer(head):
+            declared = _META_CHARSET_RE.search(tag.group(1))
+            if declared:
+                break
+    charset = _web_charset(declared.group(1).decode("ascii")) if declared else None
+    # Une déclaration lisible en ASCII n'est pas en UTF-16 : la norme lit UTF-8.
+    return "utf-8" if charset and charset.startswith("utf-16") else charset
+
+
 def decode_html(resp: httpx.Response, body: bytes) -> str:
     """Décode une page HTML selon l'en-tête, sinon selon son `<meta charset>`.
 
     `resp.encoding` vaut `utf-8` dès que Content-Type n'a pas de charset : une
     page qui ne déclarait le sien (iso-8859-1, windows-1252) que dans le HTML
-    donnait des titres en « Caf� ». UnicodeDammit lit la déclaration du
-    document, et sinon devine.
+    donnait des titres en « Caf� ». Sans déclaration : UTF-8 si le corps en
+    est, windows-1252 sinon.
     """
-    charset = resp.charset_encoding
+    charset = _web_charset(resp.charset_encoding)
     if charset:
-        try:
-            return body.decode(charset, errors="replace")
-        except LookupError:
-            pass  # charset inconnu de Python : on retombe sur la détection
-    return UnicodeDammit(body, is_html=True).unicode_markup or ""
+        return body.decode(charset, errors="replace")
+    for bom, codec in _BOMS:
+        if body.startswith(bom):
+            return body.decode(codec, errors="replace")
+    declared = _declared_charset(body)
+    for codec in (declared, "utf-8"):
+        if codec:
+            try:
+                # Incrémental : le corps est parfois un préfixe, coupé au milieu
+                # d'un caractère. Ce reste ne doit pas faire rejeter l'encodage.
+                return codecs.getincrementaldecoder(codec)("strict").decode(body)
+            except UnicodeDecodeError:
+                pass
+    return body.decode(declared or "cp1252", errors="replace")
 
 
 _DNS_CACHE_TTL = 600

@@ -65,8 +65,9 @@ def test_delete_link_ne_redirige_pas_hors_du_site(session, cible):
 def test_bulk_delete_ne_redirige_pas_hors_du_site(session, cible):
     user = _make_user(session)
     link = _make_link(session, user)
-    req = _FakeRequest(form={"link_ids": [str(link.id)], "return_to": cible})
-    resp = asyncio.run(crud_mod.bulk_delete_links(request=req, user=user, session=session))
+    resp = asyncio.run(crud_mod.bulk_delete_links(
+        request=_FakeRequest(), link_ids=[str(link.id)], return_to=cible, user=user, session=session,
+    ))
     assert resp.headers["location"] == "/"
 
 

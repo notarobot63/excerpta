@@ -298,7 +298,7 @@ def test_assert_public_url_rejette_ipv4_mapped(interne, http_client):
 
 def test_svg_refuse_par_le_proxy():
     """Un SVG servi depuis notre origine peut porter du script."""
-    assert "image/svg+xml" in proxy_mod._FORBIDDEN_IMG_TYPES
+    assert "image/svg+xml" not in proxy_mod._IMG_TYPES
 
 
 # ── safe_request : la même garde pour les appels d'API ────────────────────────

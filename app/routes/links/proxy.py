@@ -30,7 +30,20 @@ _img_cache_lock = asyncio.Lock()
 _MAX_IMG_BYTES = 10 * 1024 * 1024   # 10 Mo pour une image proxifiée
 # Liens dont on précharge les images au démarrage (les plus récents)
 _WARMUP_MAX_LINKS = 500
-_FORBIDDEN_IMG_TYPES = {"image/svg+xml", "image/svg"}
+# Liste fermée, comparée à l'identique. Un contrôle par préfixe laissait passer
+# « image/png, text/html », que le navigateur lit comme du HTML : la page
+# s'exécutait sur notre origine (audit 12-30). SVG absent : il peut porter du script.
+_IMG_TYPES = frozenset({
+    "image/png", "image/apng", "image/jpeg", "image/jpg", "image/pjpeg", "image/gif", "image/webp", "image/avif",
+    "image/bmp", "image/x-ms-bmp", "image/x-icon", "image/vnd.microsoft.icon", "image/ico", "image/icon",
+    "image/jxl", "image/heic", "image/heif", "image/tiff",
+})
+
+
+def _image_type(resp) -> str | None:
+    """Type de l'image, ou None si ce n'est pas exactement un type autorisé."""
+    ctype = resp.headers.get("content-type", "image/jpeg").split(";")[0].strip().lower()
+    return ctype if ctype in _IMG_TYPES else None
 
 
 def _cache_store(url: str, expiry: float, content_type: str | None, content: bytes | None) -> None:
@@ -93,8 +106,8 @@ async def warm_img_cache() -> None:
                 }, timeout=5) as resp:
                     if resp.status_code != 200:
                         return
-                    ct = resp.headers.get("content-type", "image/jpeg").split(";")[0].strip().lower()
-                    if not ct.startswith("image/") or ct in _FORBIDDEN_IMG_TYPES:
+                    ct = _image_type(resp)
+                    if not ct:
                         return
                     content = await _read_limited(resp, _MAX_IMG_BYTES)
                 async with _img_cache_lock:
@@ -157,11 +170,8 @@ async def proxy_image(
                 async with _img_cache_lock:
                     _cache_store(url, time.time() + 3600, None, None)
                 raise HTTPException(status_code=404)
-            content_type = resp.headers.get("content-type", "image/jpeg").split(";")[0].strip().lower()
-            # SVG exclu : servi depuis notre origine, il peut porter du script.
-            # Minuscules d'abord : le navigateur lit `image/SVG+xml` comme un
-            # SVG, alors que la comparaison exacte le laissait passer.
-            if not content_type.startswith("image/") or content_type in _FORBIDDEN_IMG_TYPES:
+            content_type = _image_type(resp)
+            if not content_type:
                 raise HTTPException(status_code=415)
             try:
                 content = await _read_limited(resp, _MAX_IMG_BYTES)

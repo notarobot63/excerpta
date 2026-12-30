@@ -35,6 +35,13 @@ api_router = APIRouter(prefix="/api/v1")
 # Plafond d'articles étoilés importés en une passe (anti-DoS mémoire)
 _MAX_STARRED_ITEMS = 5000
 
+
+def _plain_text(resp) -> str:
+    # Pas `resp.text` : il décode avec le codec choisi par le serveur, `punycode`
+    # compris (voir net_guard._WEB_CHARSETS). Ces réponses sont en ASCII.
+    return resp.content.decode("utf-8", errors="replace")
+
+
 async def _greader_auth(base_url: str, user: str, token: str) -> str:
     # safe_request et non le client brut : ce dernier suit les redirections sans
     # les revalider (garde SSRF contournable), et rejouerait ces identifiants
@@ -49,7 +56,7 @@ async def _greader_auth(base_url: str, user: str, token: str) -> str:
     )
     if resp.status_code != 200:
         raise RuntimeError(f"Auth FreshRSS échouée (HTTP {resp.status_code})")
-    for line in resp.text.splitlines():
+    for line in _plain_text(resp).splitlines():
         if line.startswith("Auth="):
             return line[5:].strip()
     raise RuntimeError("FreshRSS n'a pas retourné de token Auth")
@@ -63,7 +70,7 @@ async def _greader_token(base_url: str, auth: str) -> str:
         headers={"Authorization": f"GoogleLogin auth={auth}"},
         timeout=10,
     )
-    return resp.text.strip() if resp.status_code == 200 else ""
+    return _plain_text(resp).strip() if resp.status_code == 200 else ""
 
 
 # Désétoilages simultanés lors d'un rattrapage : borne la rafale envoyée au
