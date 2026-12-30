@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 import qrcode
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Request, UploadFile
 from fastapi.responses import HTMLResponse, RedirectResponse, Response, StreamingResponse
-from sqlalchemy import func, or_, text
+from sqlalchemy import func, or_, text, update
 from sqlmodel import Session, select
 
 from ..auth import get_current_user
@@ -23,7 +23,8 @@ from ..models import Folder, FreshRSSConfig, Link, LinkTagLink, Tag, User
 from ..netscape import build_bookmarks, parse_bookmarks
 from ..ratelimit import rate_limit
 from ..templates_cfg import templates
-from ..utils import get_or_create_tags, refresh_link_fts, set_new_api_key, sidebar_data, slugify
+from ..limits import MAX_FOLDERS
+from ..utils import get_or_create_tags, retire_slug, slug_taken, without_reader, refresh_link_fts, set_new_api_key, sidebar_data, slugify
 from .freshrss import forget_freshrss_folder, freshrss_folder
 from .links import (_archive_many, _assert_public_url, _fetch_and_update_meta,
                      _safe_stream, _safe_url, _UnsafeRedirect, hostname_exists,
@@ -36,10 +37,12 @@ logger = logging.getLogger("excerpta.settings")
 
 # ── Helpers ──────────────────────────────────────────────────────────────────
 
-def _import_folder(session: Session, user_id: int, path: tuple, cache: dict) -> Optional[int]:
+def _import_folder(session: Session, user_id: int, path: tuple, cache: dict, room: list[int]) -> Optional[int]:
     """Identifiant du dossier désigné par `path` (noms de la racine au plus
     profond), créé au besoin. Un dossier existant de même nom sous le même
-    parent est réutilisé : réimporter un fichier ne duplique pas l'arbre."""
+    parent est réutilisé : réimporter un fichier ne duplique pas l'arbre.
+    `room[0]` : dossiers que le compte peut encore créer ; ensuite, le lien va
+    dans le dernier dossier existant du chemin."""
     parent_id = None
     for depth in range(1, len(path) + 1):
         key = path[:depth]
@@ -53,6 +56,9 @@ def _import_folder(session: Session, user_id: int, path: tuple, cache: dict) -> 
             )
         ).first()
         if not folder:
+            if room[0] <= 0:
+                return parent_id
+            room[0] -= 1
             siblings = session.exec(
                 select(Folder.sort_order).where(Folder.user_id == user_id, Folder.parent_id == parent_id)
             ).all()
@@ -78,15 +84,21 @@ def _import_bookmarks(bind, user_id: int, html: str) -> tuple[list[tuple[int, st
     lot est validé séparément ; un import interrompu se reprend en renvoyant le
     fichier, les liens déjà présents étant ignorés.
     """
-    items = parse_bookmarks(html)[:10_000]
+    items = parse_bookmarks(html)
     new_links: list[tuple[int, str]] = []
-    folder_cache: dict = {}
     with Session(bind, expire_on_commit=False) as session:
         for start in range(0, len(items), _IMPORT_BATCH):
             batch = items[start:start + _IMPORT_BATCH]
             # Verrou d'écriture pris avant de lire les URL existantes : un ajout
             # simultané ne peut plus se glisser entre le contrôle et l'insertion.
             session.execute(text("BEGIN IMMEDIATE"))
+            owner = session.get(User, user_id)
+            if not owner or not owner.is_active:  # compte supprimé ou désactivé entre deux lots
+                break
+            # Relus à chaque lot : un dossier a pu être supprimé depuis le précédent.
+            folder_cache: dict = {}
+            room = [MAX_FOLDERS - session.exec(
+                select(func.count()).select_from(Folder).where(Folder.user_id == user_id)).one()]
             existing_urls = set(session.exec(
                 select(Link.url).where(Link.user_id == user_id, Link.url.in_([i["url"] for i in batch]))
             ).all())
@@ -102,7 +114,7 @@ def _import_bookmarks(bind, user_id: int, html: str) -> tuple[list[tuple[int, st
                     note=item["note"],
                     description="",
                     favicon_url=item["favicon_url"],
-                    folder_id=_import_folder(session, user_id, item["folder_path"], folder_cache),
+                    folder_id=_import_folder(session, user_id, item["folder_path"], folder_cache, room),
                     **({"created_at": item["created_at"], "updated_at": item["created_at"]}
                        if item["created_at"] else {}),
                 )
@@ -162,7 +174,7 @@ async def settings_page(
 
 # ── Page publique ────────────────────────────────────────────────────────────
 
-@router.post("/settings/public-page", dependencies=[Depends(forbid_in_demo_dep)])
+@router.post("/settings/public-page", dependencies=[Depends(rate_limit(20, 3600)), Depends(forbid_in_demo_dep)])
 async def save_public_page(
     public_page_title: str = Form("", max_length=100),
     public_slug: str = Form("", max_length=64),
@@ -177,13 +189,11 @@ async def save_public_page(
             session.add(user)
             session.commit()
             return RedirectResponse(url="/settings?slug_error=empty", status_code=303)
-        taken = session.exec(
-            select(User).where(User.public_slug == new_slug, User.id != user.id)
-        ).first()
-        if taken:
+        if slug_taken(session, new_slug, user.id):
             session.add(user)
             session.commit()
             return RedirectResponse(url="/settings?slug_error=taken", status_code=303)
+        retire_slug(session, user.id, user.public_slug)
         user.public_slug = new_slug
 
     session.add(user)
@@ -364,11 +374,11 @@ async def purge_freshrss(
 # ── Rebuild FTS ───────────────────────────────────────────────────────────────
 
 @router.post("/settings/rebuild-fts", dependencies=[Depends(rate_limit(3, 3600))])
-async def rebuild_fts(
+def rebuild_fts(
     user: User = Depends(get_current_user),
     session: Session = Depends(get_session, scope="function"),
 ):
-    links = list(session.exec(select(Link).where(Link.user_id == user.id)).all())
+    links = list(session.exec(without_reader(select(Link).where(Link.user_id == user.id))).all())
     session.execute(
         text("DELETE FROM fts_links WHERE rowid IN (SELECT id FROM links WHERE user_id = :uid)"),
         {"uid": user.id},
@@ -402,12 +412,13 @@ async def purge_all(
 
 # ── Export ────────────────────────────────────────────────────────────────────
 
-@router.get("/settings/export")
-async def export_links(
+@router.get("/settings/export", dependencies=[Depends(rate_limit(20, 3600))])
+def export_links(
     user: User = Depends(get_current_user),
     session: Session = Depends(get_session, scope="function"),
 ):
-    links = list(session.exec(select(Link).where(Link.user_id == user.id).order_by(Link.created_at.desc())).all())
+    links = list(session.exec(without_reader(
+        select(Link).where(Link.user_id == user.id).order_by(Link.created_at.desc()))).all())
     folders = list(session.exec(select(Folder).where(Folder.user_id == user.id)).all())
     content = build_bookmarks(links, folders)
     filename = f"excerpta-export-{datetime.now(timezone.utc).strftime('%Y%m%d')}.html"
@@ -550,7 +561,8 @@ async def check_links_form(
     session: Session = Depends(get_session, scope="function"),
 ):
     job = _check_jobs.get(user.id, {"total": 0, "done": 0, "running": False})
-    broken = list(session.exec(select(Link).where(Link.user_id == user.id, Link.is_broken == True)).all())
+    broken = list(session.exec(without_reader(
+        select(Link).where(Link.user_id == user.id, Link.is_broken == True))).all())  # noqa: E712
     checked_count = _count_links(session, user.id, Link.last_checked_at != None)  # noqa: E711
     total_count = _count_links(session, user.id)
     return templates.TemplateResponse(
@@ -612,13 +624,9 @@ async def archive_all(
             {"uid": user.id},
         ).scalar()
         return RedirectResponse(url=f"/settings?archiving={pending}", status_code=303)
-    links = session.exec(
-        select(Link).where(Link.user_id == user.id, Link.archived_url.is_(None))
-    ).all()
-    ids = [lk.id for lk in links]
-    for lk in links:
-        lk.archive_status = "pending"
-        session.add(lk)
+    unarchived = (Link.user_id == user.id, Link.archived_url.is_(None))
+    ids = list(session.exec(select(Link.id).where(*unarchived)).all())
+    session.execute(update(Link).where(*unarchived).values(archive_status="pending"))
     session.commit()
     if ids:
         _archive_running.add(user.id)

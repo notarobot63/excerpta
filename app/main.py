@@ -11,14 +11,13 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.datastructures import Headers
-from starlette.middleware.gzip import GZipMiddleware
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.responses import PlainTextResponse
 
 from .auth import NotAuthenticated
 from .config import settings
 from .csrf import csrf_protect
-from .database import init_db, cleanup_freshrss_tag, fail_interrupted_archives
+from .database import bind_known_issuer, cleanup_freshrss_tag, fail_interrupted_archives, init_db
 from .demo import forbid_in_demo_dep
 from .i18n import LocaleMiddleware
 from . import models  # noqa: F401
@@ -37,10 +36,12 @@ from .routes.freshrss import settings_router as freshrss_settings_router
 from .routes.freshrss import api_router as freshrss_api_router
 from .routes.freshrss import sync_all_enabled
 from .routes.feed_import import settings_router as feed_import_router, sync_due_feeds
+from .http_limits import BodyLimitMiddleware, TextGZipMiddleware, install_log_sanitizer
 from .routes.links import warm_img_cache, set_http_client as links_set_client
 from .routes.links.net_guard import guarded_transport, no_cookies
 
 logger = logging.getLogger("excerpta")
+install_log_sanitizer()
 
 _HOST_HEADER_RE = re.compile(r"^(?P<host>[A-Za-z0-9.-]+)(:(?P<port>\d{1,5}))?$")
 
@@ -112,6 +113,7 @@ async def lifespan(app: FastAPI):
         init_db()
         cleanup_freshrss_tag()
         fail_interrupted_archives()
+        bind_known_issuer()
         task = asyncio.create_task(_freshrss_loop())
         task_warmup = asyncio.create_task(warm_img_cache())
         task_feeds = asyncio.create_task(_feed_import_loop())
@@ -172,7 +174,9 @@ app.add_middleware(
     https_only=settings.session_cookie_secure,
 )
 # Compression des réponses (HTML/CSS/JS/JSON) > 1 Ko
-app.add_middleware(GZipMiddleware, minimum_size=1024)
+# sauf les images du proxy : déjà compressées, jusqu'à 10 Mo recompressés en vain
+app.add_middleware(TextGZipMiddleware, minimum_size=1024)
+app.add_middleware(BodyLimitMiddleware)
 app.add_middleware(StrictHostMiddleware, allowed_hosts=[_allowed_host, *_extra_hosts])
 app.mount("/static", StaticFiles(directory=str(Path(__file__).parent / "static")), name="static")
 
@@ -216,7 +220,7 @@ async def security_headers(request: Request, call_next):
         f"script-src 'self' 'nonce-{nonce}' 'unsafe-eval'; "
         "style-src 'self' 'unsafe-inline'; "
         "font-src 'self'; "
-        "img-src 'self' data: https: http:; "
+        "img-src 'self' data:; "
         "connect-src 'self'; "
         "frame-ancestors 'none'; "
         "base-uri 'self'; "

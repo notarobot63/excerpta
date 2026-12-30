@@ -65,7 +65,7 @@ def test_rename_moves_the_link_to_the_new_name(session: Session, tagged):
     user, link, tag = tagged
     assert _matches(session, "python*") == [link.id]
 
-    asyncio.run(rename_tag(
+    (rename_tag(
         tag_id=tag.id, body=RenameTagBody(name="serpent"), user=user, session=session
     ))
 
@@ -77,7 +77,7 @@ def test_rename_keeps_other_tags_of_the_link(session: Session, tagged):
     user, link, tag = tagged
     _add_tag(session, user, link, "veille")
 
-    asyncio.run(rename_tag(
+    (rename_tag(
         tag_id=tag.id, body=RenameTagBody(name="serpent"), user=user, session=session
     ))
 
@@ -92,7 +92,7 @@ def test_rename_into_an_existing_name_merges_and_reindexes(session: Session, tag
     session.add(other)
     session.commit()
 
-    asyncio.run(rename_tag(
+    (rename_tag(
         tag_id=tag.id, body=RenameTagBody(name="veille"), user=user, session=session
     ))
 
@@ -103,7 +103,7 @@ def test_rename_into_an_existing_name_merges_and_reindexes(session: Session, tag
 def test_delete_leaves_the_link_indexed_without_its_tag(session: Session, tagged):
     user, link, tag = tagged
 
-    asyncio.run(delete_tag(tag_id=tag.id, user=user, session=session))
+    (delete_tag(tag_id=tag.id, user=user, session=session))
 
     assert _matches(session, "python*") == [], "l'étiquette supprimée reste trouvable"
     assert _matches(session, "Article*") == [link.id], "le lien doit survivre à son étiquette"
@@ -113,7 +113,7 @@ def test_delete_keeps_the_other_tags_searchable(session: Session, tagged):
     user, link, tag = tagged
     _add_tag(session, user, link, "veille")
 
-    asyncio.run(delete_tag(tag_id=tag.id, user=user, session=session))
+    (delete_tag(tag_id=tag.id, user=user, session=session))
 
     assert _matches(session, "python*") == []
     assert _matches(session, "veille*") == [link.id]
@@ -128,7 +128,7 @@ def test_rename_refuses_another_users_tag(session: Session, tagged):
     session.commit()
 
     with pytest.raises(HTTPException) as exc:
-        asyncio.run(rename_tag(
+        (rename_tag(
             tag_id=tag.id, body=RenameTagBody(name="vole"), user=intruder, session=session
         ))
     assert exc.value.status_code == 404

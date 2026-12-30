@@ -13,6 +13,7 @@ from app.auth import get_current_user
 from app.csrf import csrf_protect
 from app.database import get_session
 from app.main import app
+from app.models import User
 from app.routes import freshrss as freshrss_mod
 from app.routes.links import net_guard, proxy
 from app.routes.links.net_guard import _read_limited, _TooLarge, decode_html
@@ -44,7 +45,7 @@ def _proxifie(monkeypatch, ctype):
         lambda r: httpx.Response(200, headers={"content-type": ctype}, content=b"corps"))))
     req = type("R", (), {"headers": {}})()
     db = type("S", (), {"close": lambda self: None})()
-    return asyncio.run(proxy.proxy_image(request=req, url=f"https://img.example/{hash(ctype)}", user=None, session=db))
+    return asyncio.run(proxy.proxy_image(request=req, url=f"https://img.example/{hash(ctype)}", user=User(id=1, oidc_sub="s"), session=db))
 
 
 @pytest.mark.parametrize("ctype", [

@@ -14,6 +14,7 @@ from bs4 import BeautifulSoup
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from lxml import etree
+from sqlalchemy import func
 from sqlmodel import Session, select
 
 from ..auth import get_current_user
@@ -42,6 +43,7 @@ _MAX_SEEN_CHARS = 1024 * 1024
 _MAX_ENTRY_HTML = 32 * 1024
 _MAX_FEED_HTML = 4 * 1024 * 1024
 _SYNC_DEADLINE = 120
+_MAX_FEEDS = 50  # par compte
 _RSS1 = "{http://purl.org/rss/1.0/}"
 _DC = "{http://purl.org/dc/elements/1.1/}"
 
@@ -94,7 +96,10 @@ def _outermost(root, tag: str):
 def _html_text(raw: str) -> str:
     if not raw:
         return ""
-    return BeautifulSoup(raw, "html.parser").get_text(" ", strip=True)[:MAX_DESC_LEN]
+    try:
+        return BeautifulSoup(raw, "html.parser").get_text(" ", strip=True)[:MAX_DESC_LEN]
+    except ValueError:  # « &#999…; » trop long
+        return ""
 
 
 def parse_feed(body: bytes, known: frozenset = frozenset()) -> list[dict]:
@@ -352,6 +357,9 @@ async def feed_import_add(
     session: Session = Depends(get_session, scope="function"),
 ):
     user_id = current_user.id
+    if session.exec(select(func.count()).select_from(FeedImportConfig)
+                    .where(FeedImportConfig.user_id == user_id)).one() >= _MAX_FEEDS:
+        raise HTTPException(status_code=400, detail=f"Limit of {_MAX_FEEDS} feeds reached")
     release_connection(session)  # la résolution DNS peut durer
     url = await _checked_url(feed_url)
     if not url:

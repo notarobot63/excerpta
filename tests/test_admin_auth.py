@@ -67,8 +67,7 @@ def test_cookie_compte_supprime_n_authentifie_pas_le_suivant(session):
     cookie = {"user_id": a.id, "session_version": a.session_version, "sub": a.oidc_sub}
     session.delete(a)
     session.commit()
-    b = _make_user(session, oidc_sub="demo:b")
-    assert b.id == cookie["user_id"]  # réutilisation effective de l'id
+    _make_user(session, id=cookie["user_id"], oidc_sub="demo:b")  # id repris de force
     with pytest.raises(NotAuthenticated):
         asyncio.run(get_current_user(_FakeRequest(cookie), session))
     assert cookie == {}

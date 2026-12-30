@@ -19,9 +19,12 @@ from html import escape
 from html.parser import HTMLParser
 from urllib.parse import urlparse
 
+from .limits import MAX_FOLDER_DEPTH, MAX_FOLDER_NAME_LEN, MAX_TAG_LEN, MAX_TAGS_PER_LINK, MAX_URL_LEN
 from .utils import build_folder_tree
 
-MAX_FOLDER_NAME_LEN = 200
+# Arrêt pendant la lecture : chaque favori retient son chemin de dossiers, et la
+# coupe ne venait qu'après l'analyse de tout le fichier.
+MAX_ITEMS = 10_000
 # Reconnu à l'import : signale que la virgule est le seul séparateur d'étiquettes.
 _EXPORT_TITLE = "<TITLE>Excerpta Export</TITLE>"
 
@@ -79,9 +82,9 @@ class _BookmarkParser(HTMLParser):
         if tag in ("dt", "dd", "dl", "h3", "a"):
             self._flush()
         if tag == "dl":
-            opened = bool(self._pending_folder)
+            opened = bool(self._pending_folder) and len(self._path) < MAX_FOLDER_DEPTH
             if opened:
-                self._path.append(self._pending_folder)
+                self._path.append(self._pending_folder[:MAX_FOLDER_NAME_LEN])
             self._dl_opened_folder.append(opened)
             self._pending_folder = None
             self._last_item = None
@@ -110,7 +113,7 @@ class _BookmarkParser(HTMLParser):
     # ── Élément ──────────────────────────────────────────────────────────────
     def _add_item(self, attrs: dict, text: str) -> None:
         href = attrs.get("href", "").strip()
-        if not href.startswith("http"):
+        if not href.startswith("http") or len(href) > MAX_URL_LEN or len(self.items) >= MAX_ITEMS:
             self._last_item = None
             return
         # La virgule sépare les étiquettes. Sans virgule, certains outils séparent
@@ -119,14 +122,18 @@ class _BookmarkParser(HTMLParser):
         raw_tags = attrs.get("tags") or attrs.get("tag") or ""
         by_comma = self._own_export or "," in raw_tags
         parts = raw_tags.split(",") if by_comma else raw_tags.split()
-        tags = [" ".join(p.split()).lower() for p in parts if p.strip()]
+        tags = [" ".join(p.split()).lower()[:MAX_TAG_LEN] for p in parts if p.strip()][:MAX_TAGS_PER_LINK]
         folder_path = tuple(
             name[:MAX_FOLDER_NAME_LEN] for name in self._path if name
         )
         if not folder_path and attrs.get("folder", "").strip():
             # Exports Excerpta antérieurs : liste plate, dossier en attribut.
             folder_path = (attrs["folder"].strip()[:MAX_FOLDER_NAME_LEN],)
-        parsed = urlparse(href)
+        try:
+            parsed = urlparse(href)
+        except ValueError:
+            self._last_item = None
+            return
         item = {
             "url": href,
             "title": (text or href)[:500],
@@ -168,7 +175,7 @@ def build_bookmarks(links: list, folders: list) -> str:
     ]
 
     def pad(level: int) -> str:
-        return "    " * level
+        return "    " * min(level, 20)
 
     def emit_link(lk, level: int) -> None:
         tags = escape(",".join(t.name for t in lk.tags), quote=True)

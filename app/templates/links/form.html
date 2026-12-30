@@ -93,8 +93,8 @@
           <div @click="select({{ f.id }})"
                :style="{{ f.id }} === selected ? 'background:var(--primary-light,#e8f0fe);font-weight:600;' : ''"
                style="padding:0.4rem 0.75rem; padding-left:{{ 0.75 + depth * 1.25 }}rem; cursor:pointer;"
-               class="folder-opt" data-id="{{ f.id }}" data-label="{{ '↳ ' * depth }}{{ f.name }}">
-            {% if depth > 0 %}<span style="color:var(--text-muted);">{{ '↳ ' * depth }}</span>{% else %}<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="vertical-align:-2px;margin-right:0.3rem;"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>{% endif %}{{ f.name }}
+               class="folder-opt" data-id="{{ f.id }}" data-label="{{ '↳ ' * [depth, 10]|min }}{{ f.name }}">
+            {% if depth > 0 %}<span style="color:var(--text-muted);">{{ '↳ ' * [depth, 10]|min }}</span>{% else %}<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="vertical-align:-2px;margin-right:0.3rem;"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>{% endif %}{{ f.name }}
             <span class="sidebar-count" style="margin-left:0.5rem;">{{ folder_counts.get(f.id, 0) }}</span>
           </div>
           {% endfor %}

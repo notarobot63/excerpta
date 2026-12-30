@@ -25,7 +25,7 @@ def _list(session, user, monkeypatch, **params):
         query_params = {}
         headers = {}
 
-    asyncio.run(crud.list_links(request=_Req(), q=params.get("q"), tag=params.get("tag"),
+    (crud.list_links(request=_Req(), q=params.get("q"), tag=params.get("tag"),
                                 group_id=None, page=params.get("page", 1),
                                 user=user, session=session))
     return captured

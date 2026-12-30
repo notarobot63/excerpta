@@ -1,12 +1,28 @@
 import re
 import secrets
 import unicodedata
+from collections import defaultdict, deque
 
 from sqlalchemy import text
+from sqlalchemy.orm import defer
 from sqlmodel import Session, select
 
 from .crypto import encrypt, hmac_key
-from .models import Folder, Link, Tag, User
+from .limits import MAX_FOLDER_NAME_LEN, MAX_TAG_LEN
+from .models import Folder, Link, RetiredSlug, Tag, User
+
+
+def without_reader(stmt):
+    """Requête de liens sans leur copie lecteur (jusqu'à 2 Mo chacune)."""
+    return stmt.options(defer(Link.reader_html))
+
+
+def ids_with_reader(session: Session, links) -> set[int]:
+    """Parmi `links`, ceux qui ont une copie lecteur, sans la charger."""
+    ids = [lk.id for lk in links]
+    return set(session.exec(
+        select(Link.id).where(Link.id.in_(ids), Link.reader_html != None, Link.reader_html != "")  # noqa: E711
+    ).all()) if ids else set()
 
 
 def set_new_api_key(user) -> None:
@@ -56,6 +72,22 @@ def slugify(value: str) -> str:
     return value
 
 
+def slug_taken(session: Session, slug: str, user_id: int) -> bool:
+    """Adresse portée par un autre compte, ou qu'un autre compte a portée."""
+    if session.exec(select(User.id).where(User.public_slug == slug, User.id != user_id)).first():
+        return True
+    retired = session.get(RetiredSlug, slug)
+    return retired is not None and retired.user_id != user_id
+
+
+def retire_slug(session: Session, user_id: int, slug: str | None) -> None:
+    """Réserve l'adresse que le compte quitte, si sa page a existé."""
+    if slug and session.exec(
+        select(Link.id).where(Link.user_id == user_id, Link.is_public == True).limit(1)  # noqa: E712
+    ).first():
+        session.merge(RetiredSlug(slug=slug, user_id=user_id))
+
+
 def unique_public_slug(session: Session, name: str, user_id: int) -> str:
     """Génère un slug unique pour la page publique d'un utilisateur.
 
@@ -66,10 +98,7 @@ def unique_public_slug(session: Session, name: str, user_id: int) -> str:
     candidate = base
     suffix = 0
     while True:
-        existing = session.exec(
-            select(User).where(User.public_slug == candidate, User.id != user_id)
-        ).first()
-        if not existing:
+        if not slug_taken(session, candidate, user_id):
             return candidate
         suffix += 1
         candidate = f"{base}-{user_id}" if suffix == 1 else f"{base}-{user_id}-{suffix}"
@@ -112,7 +141,7 @@ def get_or_create_tags(session: Session, user_id: int, names) -> list[Tag]:
     seen: set[str] = set()
     tags: list[Tag] = []
     for raw in names:
-        name = (raw or "").strip().lower()
+        name = (raw or "").strip()[:MAX_TAG_LEN].strip().lower()
         if name and name not in seen:
             seen.add(name)
             tags.append(get_or_create_tag(session, user_id, name))
@@ -139,9 +168,9 @@ def descendant_folder_ids(all_folders: list[Folder], root_id: int) -> list[int]:
         by_parent.setdefault(f.parent_id, []).append(f.id)
     result: list[int] = []
     seen: set[int] = set()
-    queue = [root_id]
+    queue = deque([root_id])
     while queue:
-        fid = queue.pop(0)
+        fid = queue.popleft()
         if fid in seen:
             continue
         seen.add(fid)
@@ -177,7 +206,7 @@ def creates_cycle(parents: dict, child_id: int, new_parent_id) -> bool:
 
 def folder_alpha_key(name: str) -> str:
     """Clé de tri dossier : insensible à la casse et aux accents (FR)."""
-    return unicodedata.normalize("NFKD", name or "").encode("ascii", "ignore").decode().casefold()
+    return unicodedata.normalize("NFKD", (name or "")[:MAX_FOLDER_NAME_LEN]).encode("ascii", "ignore").decode().casefold()
 
 
 def build_folder_tree(folders: list[Folder]) -> list[tuple]:
@@ -189,54 +218,41 @@ def build_folder_tree(folders: list[Folder]) -> list[tuple]:
     plutôt que d'être tus. Écrire un cycle est refusé en amont, voir
     `creates_cycle`.
     """
-    result = []
+    children: dict = defaultdict(list)
+    ordered = sorted(folders, key=lambda f: (f.sort_order, f.name))
+    for f in ordered:
+        children[f.parent_id].append(f)
+    result: list[tuple] = []
     emitted: set = set()
 
-    def walk(parent_id, depth):
-        children = sorted(
-            [f for f in folders if f.parent_id == parent_id and f.id not in emitted],
-            key=lambda f: (f.sort_order, f.name),
-        )
-        for f in children:
+    # Pile explicite : la récursion échouait sur une arborescence très profonde.
+    def walk(roots: list, depth: int) -> None:
+        stack = [(f, depth) for f in reversed(roots)]
+        while stack:
+            f, level = stack.pop()
+            if f.id in emitted:
+                continue
             emitted.add(f.id)
-            result.append((f, depth))
-            walk(f.id, depth + 1)
+            result.append((f, level))
+            stack.extend((c, level + 1) for c in reversed(children[f.id]))
 
-    walk(None, 0)
-    for f in sorted(folders, key=lambda f: (f.sort_order, f.name)):
-        if f.id not in emitted:
-            emitted.add(f.id)
-            result.append((f, 0))
-            walk(f.id, 1)
+    walk(children[None], 0)
+    for f in ordered:
+        walk([f], 0)
     return result
 
 
 def folder_cumulative_counts(all_folders: list[Folder], direct_counts: dict) -> dict:
-    """Calcule les compteurs cumulatifs (dossier + tous ses descendants).
+    """Compteurs cumulés (dossier et tous ses descendants).
 
-    `visiting` coupe la récursion sur une base incohérente : la mémoïsation ne
-    s'écrivant qu'au retour, un cycle faisait ici un RecursionError, et donc un
-    500 sur toute page appelant `sidebar_data` — c'est-à-dire presque toutes.
+    Parcourt l'arbre affiché à rebours, enfants avant parents ; un cycle présent
+    en base y est déjà coupé par `build_folder_tree`.
     """
     cumulative: dict = {}
-    children_by_parent: dict = {}
-    for f in all_folders:
-        children_by_parent.setdefault(f.parent_id, []).append(f)
-
-    def count(folder_id: int, visiting: frozenset) -> int:
-        if folder_id in cumulative:
-            return cumulative[folder_id]
-        if folder_id in visiting:
-            return 0
-        deeper = visiting | {folder_id}
-        total = direct_counts.get(folder_id, 0)
-        for child in children_by_parent.get(folder_id, []):
-            total += count(child.id, deeper)
-        cumulative[folder_id] = total
-        return total
-
-    for f in all_folders:
-        count(f.id, frozenset())
+    pending: dict = defaultdict(int)  # profondeur -> total des enfants déjà vus
+    for f, depth in reversed(build_folder_tree(all_folders)):
+        cumulative[f.id] = direct_counts.get(f.id, 0) + pending.pop(depth + 1, 0)
+        pending[depth] += cumulative[f.id]
     return cumulative
 
 

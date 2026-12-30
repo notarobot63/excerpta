@@ -20,6 +20,8 @@ from urllib.parse import urlparse
 import httpcore
 import httpx
 
+from .constants import MAX_URL_LEN
+
 logger = logging.getLogger("excerpta.links.net_guard")
 
 _http_client: httpx.AsyncClient | None = None
@@ -53,6 +55,9 @@ _MAX_REDIRECTS = 5
 # Délai total de lecture d'un corps : le timeout httpx est par opération, un
 # serveur qui distille un octet par seconde tiendrait sinon la requête indéfiniment.
 _READ_DEADLINE = 30
+# Durée totale d'une requête, redirections comprises : le délai d'httpx repart à
+# chaque octet reçu, un serveur qui les distille gardait donc sa connexion.
+_TOTAL_DEADLINE = 90
 
 
 class _TooLarge(Exception):
@@ -417,7 +422,9 @@ async def hostname_exists(hostname: str) -> bool | None:
 
 
 def _safe_url(url: str) -> bool:
-    if not url or url.startswith("//"):
+    # Longueur contrôlée avant toute analyse : urlparse normalise l'hôte, et un
+    # hôte géant fait de marques combinantes gelait l'application.
+    if not url or len(url) > MAX_URL_LEN or url.startswith("//"):
         return False
     try:
         p = urlparse(url)
@@ -482,38 +489,39 @@ async def _safe_stream(method: str, url: str, same_host_only: bool = False, **kw
     # Le temps de cette chaîne seulement : certains sites posent un cookie puis
     # redirigent vers la même page, et boucleraient sans lui.
     jar = httpx.Cookies()
-    while True:
-        async with _http_client.stream(method, current, follow_redirects=False,
-                                       **_with_cookies(kwargs, jar, current)) as resp:
-            # Adresse réellement contactée, et non celle qu'on avait résolue :
-            # c'est ce qui ferme la fenêtre de rebinding DNS. Contrôlé à chaque
-            # saut, la cible d'une redirection étant tout aussi rebindable.
-            _assert_peer_public(resp, current)
-            location = resp.headers.get("location") if resp.is_redirect else None
-            if not location:
-                yield resp
-                return
-            status = resp.status_code
-            jar.extract_cookies(resp)
-        # Comme un navigateur (RFC 9110) : 303, et 301/302 sur un POST, se
-        # suivent en GET sans corps. Seuls 307/308 rejouent méthode et corps.
-        if status == 303 or (status in (301, 302) and method.upper() == "POST"):
-            if method.upper() != "HEAD":
-                method = "GET"
-            kwargs = {k: v for k, v in kwargs.items() if k not in ("data", "json", "content", "files")}
-        remaining -= 1
-        if remaining < 0:
-            raise _UnsafeRedirect("trop de redirections")
-        previous = current
-        current = str(httpx.URL(current).join(location))
-        if not await _assert_public_url(current):
-            raise _UnsafeRedirect(f"redirection refusée vers {current}")
-        if same_host_only:
-            # Schéma et port comptent autant que l'hôte : une redirection de
-            # https vers http sur le même nom renverrait les identifiants en clair.
-            cur, prev = httpx.URL(current), httpx.URL(previous)
-            if (cur.scheme, cur.host, cur.port) != (prev.scheme, prev.host, prev.port):
-                raise _UnsafeRedirect(f"redirection hors hôte refusée vers {current}")
+    async with asyncio.timeout(_TOTAL_DEADLINE):
+        while True:
+            async with _http_client.stream(method, current, follow_redirects=False,
+                                           **_with_cookies(kwargs, jar, current)) as resp:
+                # Adresse réellement contactée, et non celle qu'on avait résolue :
+                # c'est ce qui ferme la fenêtre de rebinding DNS. Contrôlé à chaque
+                # saut, la cible d'une redirection étant tout aussi rebindable.
+                _assert_peer_public(resp, current)
+                location = resp.headers.get("location") if resp.is_redirect else None
+                if not location:
+                    yield resp
+                    return
+                status = resp.status_code
+                jar.extract_cookies(resp)
+            # Comme un navigateur (RFC 9110) : 303, et 301/302 sur un POST, se
+            # suivent en GET sans corps. Seuls 307/308 rejouent méthode et corps.
+            if status == 303 or (status in (301, 302) and method.upper() == "POST"):
+                if method.upper() != "HEAD":
+                    method = "GET"
+                kwargs = {k: v for k, v in kwargs.items() if k not in ("data", "json", "content", "files")}
+            remaining -= 1
+            if remaining < 0:
+                raise _UnsafeRedirect("trop de redirections")
+            previous = current
+            current = str(httpx.URL(current).join(location))
+            if not await _assert_public_url(current):
+                raise _UnsafeRedirect(f"redirection refusée vers {current}")
+            if same_host_only:
+                # Schéma et port comptent autant que l'hôte : une redirection de
+                # https vers http sur le même nom renverrait les identifiants en clair.
+                cur, prev = httpx.URL(current), httpx.URL(previous)
+                if (cur.scheme, cur.host, cur.port) != (prev.scheme, prev.host, prev.port):
+                    raise _UnsafeRedirect(f"redirection hors hôte refusée vers {current}")
 
 
 async def safe_request(

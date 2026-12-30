@@ -38,9 +38,15 @@ GIT_COMMIT=$(git describe --tags --always | sed 's/^v//') docker compose up --bu
 | `OIDC_ISSUER` | Yes | OIDC issuer URL (e.g. `https://auth.example.com`) |
 | `FRESHRSS_SYNC_INTERVAL` | No | FreshRSS sync interval in minutes (default: 30; 0 disables the automatic sync) |
 
+## Administrator
+
+Without `ADMIN_EMAIL`, the **first account to sign in** becomes administrator: sign in before opening the instance to others. With `ADMIN_EMAIL`, only the account whose provider-verified email matches does. Admin rights removed in the admin panel do not come back at the next sign-in. A **deleted** account, however, becomes administrator again if it signs in with that email: change `ADMIN_EMAIL` in that case.
+
 ## Reverse proxy
 
-Excerpta listens on port `8070` (configurable in the compose file). Caddy example:
+The compose files publish port `8070` on `127.0.0.1` only. If the reverse proxy runs on another machine, add `BIND_ADDRESS=0.0.0.0` to `.env` and restrict access to the port with your firewall: that connection is plain HTTP.
+
+Excerpta itself refuses requests over 2 MB (11 MB for the import). Caddy example:
 
 ```
 links.example.com {

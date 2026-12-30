@@ -5,7 +5,7 @@ import time
 from collections import OrderedDict
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from sqlalchemy import or_
+from sqlalchemy import func, or_
 from sqlmodel import Session, select
 
 from ...auth import get_current_user
@@ -13,6 +13,7 @@ from ...database import engine as db_engine, get_session
 from ...demo import is_demo_user
 from ...models import Link, User
 from ...ratelimit import rate_limit
+from .constants import MAX_URL_LEN
 from .net_guard import _TooLarge, _assert_public_url, _read_limited, _safe_stream, _safe_url
 
 router = APIRouter()
@@ -46,7 +47,13 @@ def _image_type(resp) -> str | None:
     return ctype if ctype in _IMG_TYPES else None
 
 
-def _cache_store(url: str, expiry: float, content_type: str | None, content: bytes | None) -> None:
+def _cache_key(user_id: int, url: str) -> tuple:
+    """Une entrée par compte : partagée, la rapidité de la réponse révélait qu'un
+    autre compte avait chargé cette image."""
+    return (user_id, url)
+
+
+def _cache_store(url, expiry: float, content_type: str | None, content: bytes | None) -> None:
     """Insère une entrée et évince les plus anciennes (appelant : verrou tenu)."""
     global _img_cache_bytes
     previous = _img_cache.pop(url, None)
@@ -60,7 +67,7 @@ def _cache_store(url: str, expiry: float, content_type: str | None, content: byt
             _img_cache_bytes -= len(evicted[2])
 
 
-def _cache_drop(url: str) -> None:
+def _cache_drop(url) -> None:
     """Retire une entrée (appelant : verrou tenu)."""
     global _img_cache_bytes
     entry = _img_cache.pop(url, None)
@@ -79,22 +86,24 @@ async def warm_img_cache() -> None:
     await asyncio.sleep(10)
     with Session(db_engine) as db:
         rows = db.exec(
-            select(Link.favicon_url, Link.thumbnail_url)
+            select(Link.user_id, Link.favicon_url, Link.thumbnail_url)
+            .where(func.length(Link.favicon_url) <= MAX_URL_LEN, func.length(Link.thumbnail_url) <= MAX_URL_LEN)
             .order_by(Link.created_at.desc())
             .limit(_WARMUP_MAX_LINKS)
         ).all()
     urls: set = set()
     for row in rows:
         if row.favicon_url:
-            urls.add(row.favicon_url)
+            urls.add((row.user_id, row.favicon_url))
         if row.thumbnail_url:
-            urls.add(row.thumbnail_url)
+            urls.add((row.user_id, row.thumbnail_url))
     sem = asyncio.Semaphore(8)
 
-    async def _fetch(url: str) -> None:
+    async def _fetch(user_id: int, url: str) -> None:
+        key = _cache_key(user_id, url)
         async with sem:
             async with _img_cache_lock:
-                cached = _img_cache.get(url)
+                cached = _img_cache.get(key)
                 if cached and time.time() < cached[0]:
                     return
             try:
@@ -111,17 +120,17 @@ async def warm_img_cache() -> None:
                         return
                     content = await _read_limited(resp, _MAX_IMG_BYTES)
                 async with _img_cache_lock:
-                    _cache_store(url, time.time() + _IMG_CACHE_TTL, ct, content)
+                    _cache_store(key, time.time() + _IMG_CACHE_TTL, ct, content)
             except Exception:
                 pass
 
     url_list = list(urls)
     for i in range(0, len(url_list), 50):
-        await asyncio.gather(*[_fetch(u) for u in url_list[i:i + 50]])
+        await asyncio.gather(*[_fetch(*u) for u in url_list[i:i + 50]])
         await asyncio.sleep(0)
 
 
-@router.get("/proxy/img", dependencies=[Depends(rate_limit(120, 60))])
+@router.get("/proxy/img", dependencies=[Depends(rate_limit(300, 60))])
 async def proxy_image(
     request: Request,
     url: str,
@@ -134,21 +143,24 @@ async def proxy_image(
     # de ses propres liens, pas n'importe quelle URL publique.
     if is_demo_user(user) and not session.exec(
         select(Link.id).where(Link.user_id == user.id,
-                              or_(Link.favicon_url == url, Link.thumbnail_url == url)).limit(1)
+                              or_(Link.favicon_url == url, Link.thumbnail_url == url,
+                                  func.instr(Link.note, url) > 0,
+                                  func.instr(Link.reader_html, url.replace("&", "&amp;")) > 0)).limit(1)
     ).first():
         raise HTTPException(status_code=404)
+    key = _cache_key(user.id, url)
     # Pas besoin de la DB au-delà, et cette route est appelée en rafale
     # (une par vignette de lien) au chargement d'une page.
     session.close()
     etag = hashlib.md5(url.encode()).hexdigest()
     if request.headers.get("if-none-match") == etag:
         return Response(status_code=304)
-    cached = _img_cache.get(url)
+    cached = _img_cache.get(key)
     if cached:
         expiry, content_type, content = cached
         if time.time() < expiry:
             async with _img_cache_lock:
-                _img_cache.move_to_end(url)
+                _img_cache.move_to_end(key)
             if content is None:
                 raise HTTPException(status_code=404)
             return Response(
@@ -157,7 +169,7 @@ async def proxy_image(
                 headers={"Cache-Control": "public, max-age=86400", "ETag": etag, "Cross-Origin-Resource-Policy": "cross-origin"},
             )
         async with _img_cache_lock:
-            _cache_drop(url)
+            _cache_drop(key)
 
     if not await _assert_public_url(url):
         raise HTTPException(status_code=400)
@@ -168,7 +180,7 @@ async def proxy_image(
         }, timeout=5) as resp:
             if resp.status_code != 200:
                 async with _img_cache_lock:
-                    _cache_store(url, time.time() + 3600, None, None)
+                    _cache_store(key, time.time() + 3600, None, None)
                 raise HTTPException(status_code=404)
             content_type = _image_type(resp)
             if not content_type:
@@ -178,7 +190,7 @@ async def proxy_image(
             except _TooLarge:
                 raise HTTPException(status_code=413)
         async with _img_cache_lock:
-            _cache_store(url, time.time() + _IMG_CACHE_TTL, content_type, content)
+            _cache_store(key, time.time() + _IMG_CACHE_TTL, content_type, content)
         return Response(
             content=content,
             media_type=content_type,

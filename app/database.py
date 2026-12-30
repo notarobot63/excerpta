@@ -189,6 +189,8 @@ def init_db():
     ucols = [r[1] for r in con.execute("PRAGMA table_info(users)").fetchall()]
     if "is_admin" not in ucols:
         con.execute("ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0")
+    if "admin_revoked" not in ucols:
+        con.execute("ALTER TABLE users ADD COLUMN admin_revoked INTEGER NOT NULL DEFAULT 0")
     if "is_active" not in ucols:
         con.execute("ALTER TABLE users ADD COLUMN is_active INTEGER NOT NULL DEFAULT 1")
     if "session_version" not in ucols:
@@ -215,6 +217,8 @@ def init_db():
                 "SELECT public_slug FROM users WHERE public_slug IS NOT NULL AND public_slug != ''"
             ).fetchall()
         }
+        if "retired_slugs" in tables:
+            taken |= {r[0] for r in con.execute("SELECT slug FROM retired_slugs")}
         for uid, name in missing:
             base = slugify(name) or f"u{uid}"
             slug = base
@@ -335,6 +339,19 @@ def release_connection(session: Session) -> None:
     pendant l'attente, car les relire reprendrait une connexion.
     """
     session.commit()
+
+
+def bind_known_issuer() -> None:
+    """Rattache les comptes sans émetteur au fournisseur OIDC en place. Sinon, après
+    un changement de fournisseur, le premier `sub` identique ouvrait le compte."""
+    if not settings.oidc_issuer:
+        return
+    from sqlalchemy import text as _text
+
+    with Session(engine) as session:
+        session.execute(_text("UPDATE users SET oidc_iss = :iss WHERE oidc_iss = '' AND oidc_sub NOT LIKE 'demo:%'"),
+                        {"iss": settings.oidc_issuer.rstrip("/")})
+        session.commit()
 
 
 def fail_interrupted_archives() -> None:

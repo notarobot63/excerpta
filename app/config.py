@@ -101,9 +101,7 @@ class Settings(BaseSettings):
             logger.warning(
                 "REQUIRE_VERIFIED_EMAIL=false: any identity provider account that "
                 "declares ADMIN_EMAIL becomes administrator at login, even if the "
-                "provider never verified that address. ADMIN_EMAIL also restores "
-                "admin rights at every login, overriding a demotion made in the "
-                "admin panel."
+                "provider never verified that address."
             )
         return self
 

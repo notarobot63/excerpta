@@ -11,7 +11,7 @@ from ..database import get_session
 from ..models import User
 from ..ratelimit import rate_limit
 from ..templates_cfg import templates
-from ..utils import set_new_api_key, sidebar_data
+from ..utils import retire_slug, set_new_api_key, sidebar_data
 
 _log = logging.getLogger("excerpta.admin")
 
@@ -145,6 +145,9 @@ async def toggle_active(
         raise HTTPException(status_code=400, detail="You cannot disable your own account")
     target.is_active = not target.is_active
     target.session_version += 1  # invalide les sessions actives
+    if not target.is_active:
+        # La clé API aussi : à la réactivation, l'ancienne redevenait valable.
+        set_new_api_key(target)
     session.add(target)
     session.commit()
     _log.info("admin#%s toggled active for user#%s → %s", admin.id, uid, target.is_active)
@@ -166,6 +169,7 @@ async def toggle_admin(
     if target.is_admin and admin_count <= 1:
         raise HTTPException(status_code=400, detail="At least one administrator must remain")
     target.is_admin = not target.is_admin
+    target.admin_revoked = not target.is_admin
     target.session_version += 1  # invalide les sessions actives
     session.add(target)
     session.commit()
@@ -201,6 +205,8 @@ async def delete_user(
     if target.id == admin.id:
         raise HTTPException(status_code=400, detail="You cannot delete your own account")
     target_name = target.name
+    retire_slug(session, uid, target.public_slug)
+    session.flush()
     # Cascade manuelle dans l'ordre des dépendances FK. L'index FTS suit par
     # le déclencheur `links_ad`.
     session.execute(text("DELETE FROM link_tags   WHERE link_id IN (SELECT id FROM links WHERE user_id=:id)"), {"id": uid})

@@ -12,7 +12,8 @@ from ..database import get_session
 from ..demo import demo_rate_limit
 from ..models import Folder, FreshRSSConfig, User
 from ..templates_cfg import templates
-from ..utils import build_folder_tree, creates_cycle, folder_alpha_key, parse_id, sidebar_data
+from ..limits import MAX_FOLDER_DEPTH, MAX_FOLDER_NAME_LEN, MAX_FOLDERS
+from ..utils import creates_cycle, folder_alpha_key, parse_id, sidebar_data
 from .freshrss import forget_freshrss_folder, freshrss_folder, unstar_in_background
 
 router = APIRouter()
@@ -32,6 +33,8 @@ def _validate_name(raw: str) -> str:
     name = (raw or "").strip()
     if not name:
         raise HTTPException(status_code=422, detail="Empty name")
+    if len(name) > MAX_FOLDER_NAME_LEN:
+        raise HTTPException(status_code=422, detail="Name too long")
     return name
 
 
@@ -113,7 +116,15 @@ async def add_folder(
     session: Session = Depends(get_session, scope="function"),
 ):
     name = _validate_name(name)
-    pid = parse_id(parent_id)
+    pid = _validate_parent(session, parse_id(parent_id), user.id)
+    parents = _parent_map(session, user.id)
+    if len(parents) >= MAX_FOLDERS:
+        raise HTTPException(status_code=400, detail=f"Limit of {MAX_FOLDERS} folders reached")
+    depth, ancestor = 0, pid
+    while ancestor is not None and depth < MAX_FOLDER_DEPTH:
+        depth, ancestor = depth + 1, parents.get(ancestor)
+    if depth >= MAX_FOLDER_DEPTH:
+        raise HTTPException(status_code=400, detail="Folders are nested too deeply")
     # sort_order = dernier parmi les frères
     siblings = list(session.exec(
         select(Folder).where(Folder.user_id == user.id, Folder.parent_id == pid)
@@ -123,7 +134,7 @@ async def add_folder(
         user_id=user.id,
         name=name,
         is_public=is_public is not None,
-        parent_id=_validate_parent(session, pid, user.id),
+        parent_id=pid,
         sort_order=next_order,
     )
     session.add(folder)
@@ -266,23 +277,24 @@ async def reorder_folders(
         # Types non validés : un id en chaîne contournait creates_cycle et un
         # sort_order en chaîne cassait l'affichage de l'arborescence (500).
         raise HTTPException(status_code=400)
+    if len(body) > MAX_FOLDERS * 2:  # une collection antérieure au plafond reste réordonnable
+        raise HTTPException(status_code=400, detail="Too many folders")
     # Le graphe est tenu à jour au fil des items : chaque rattachement est
     # validé contre l'état déjà accepté, ce qui interdit qu'une paire d'entrées
     # du même envoi (A sous B puis B sous A) referme une boucle.
-    parents = _parent_map(session, user.id)
+    folders = {f.id: f for f in session.exec(select(Folder).where(Folder.user_id == user.id)).all()}
+    parents = {f.id: f.parent_id for f in folders.values()}
     for item in body:
         fid = item.get("id")
         new_parent = item.get("parent_id")  # None ou int
         new_order = item.get("sort_order", 0)
-        folder = session.get(Folder, fid)
-        if not folder or folder.user_id != user.id:
+        folder = folders.get(fid)
+        if not folder:
             continue
         # Valider le parent si fourni
-        if new_parent is not None:
-            parent = session.get(Folder, new_parent)
-            if (not parent or parent.user_id != user.id
-                    or creates_cycle(parents, fid, new_parent)):
-                new_parent = None
+        if new_parent is not None and (
+                new_parent not in folders or creates_cycle(parents, fid, new_parent)):
+            new_parent = None
         folder.parent_id = new_parent
         folder.sort_order = new_order
         parents[fid] = new_parent

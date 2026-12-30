@@ -3,6 +3,7 @@ import asyncio
 import re
 from datetime import datetime, timezone
 from typing import Optional
+from weakref import WeakValueDictionary
 from urllib.parse import urlparse
 
 import nh3
@@ -29,6 +30,13 @@ _READER_TAGS = {
 _READER_ATTRS = {"a": {"href", "title"}, "img": {"src", "alt", "title"}}
 
 
+# HTML analysé et copie conservée au plus : l'analyse d'une page de 5 Mio occupait
+# longtemps l'une des deux places partagées par toute l'instance.
+_MAX_READER_HTML = 2 * 1024 * 1024
+# Une extraction à la fois par compte, pour que l'autre place reste libre.
+_user_locks: "WeakValueDictionary[int, asyncio.Lock]" = WeakValueDictionary()
+
+
 async def _extract_reader(url: str) -> Optional[dict]:
     """Récupère l'URL et extrait le contenu lisible (Readability) + sanitisation (nh3).
 
@@ -52,7 +60,7 @@ async def _extract_reader(url: str) -> Optional[dict]:
                 body = await _read_limited(resp, _MAX_HTML_BYTES)
             except _TooLarge:
                 return None
-            html = decode_html(resp, body)
+            html = decode_html(resp, body[:_MAX_READER_HTML])
             final_url = str(resp.url)
     except Exception:
         return None
@@ -75,7 +83,7 @@ def _parse_reader(html: str, final_url: str) -> Optional[dict]:
         return None
 
     clean = nh3.clean(summary, tags=_READER_TAGS, attributes=_READER_ATTRS)
-    if not clean or not clean.strip():
+    if not clean or not clean.strip() or len(clean) > _MAX_READER_HTML:
         return None
     return {"title": title, "html": clean}
 
@@ -91,7 +99,9 @@ async def extract_and_store_reader(session: Session, link: Link) -> Link:
     """
     link_id, url, user_id = link.id, link.url, link.user_id
     session.close()
-    data = await _extract_reader(url)
+    lock = _user_locks.setdefault(user_id, asyncio.Lock())
+    async with lock:
+        data = await _extract_reader(url)
     fresh = session.get(Link, link_id)
     # Supprimé pendant l'extraction, ou identifiant repris par un autre compte.
     if fresh is None or fresh.user_id != user_id:

@@ -9,7 +9,8 @@ from ..database import get_session
 from ..models import Tag, User
 from ..templates_cfg import templates
 from ..models import Link, LinkTagLink
-from ..utils import refresh_link_fts, sidebar_data
+from ..limits import MAX_TAG_LEN
+from ..utils import refresh_link_fts, sidebar_data, without_reader
 
 router = APIRouter()
 
@@ -36,7 +37,7 @@ def _reindex_links_of_tag(session: Session, tag_id: int, link_ids: list[int] | N
         ]
     session.flush()
     for link_id in link_ids:
-        link = session.get(Link, link_id)
+        link = session.exec(without_reader(select(Link).where(Link.id == link_id))).first()
         if link:
             # `link.tags` a pu être chargée avant que les lignes de `link_tags`
             # ne soient retirées en SQL : sans expiration, l'ORM sert sa copie
@@ -61,7 +62,7 @@ async def list_tags(
 
 
 @router.post("/tags/{tag_id}/rename")
-async def rename_tag(
+def rename_tag(
     tag_id: int,
     body: RenameTagBody,
     user: User = Depends(get_current_user),
@@ -76,6 +77,8 @@ async def rename_tag(
     new_name = body.name.strip().lower()
     if not new_name:
         raise HTTPException(status_code=422, detail="Empty name")
+    if len(new_name) > MAX_TAG_LEN:
+        raise HTTPException(status_code=422, detail="Name too long")
     if "," in new_name:
         # La virgule sépare les étiquettes dans le formulaire d'édition : celle-ci
         # serait coupée en deux au prochain enregistrement du lien.
@@ -111,7 +114,7 @@ async def rename_tag(
 
 
 @router.post("/tags/{tag_id}/delete")
-async def delete_tag(
+def delete_tag(
     tag_id: int,
     user: User = Depends(get_current_user),
     session: Session = Depends(get_session, scope="function"),

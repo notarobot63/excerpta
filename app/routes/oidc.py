@@ -57,7 +57,7 @@ def _maybe_promote_admin(
         # déclarer cet email obtiendrait l'admin.
         if not email_verified and settings.require_verified_email:
             return
-        if user.email and user.email == settings.admin_email and not user.is_admin:
+        if user.email and user.email == settings.admin_email and not user.is_admin and not user.admin_revoked:
             user.is_admin = True
     elif is_new:
         # No admin_email: first user ever gets admin (COUNT includes the flushed user)

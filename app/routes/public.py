@@ -14,6 +14,8 @@ from ..database import get_session
 from ..models import Link, LinkTagLink, Tag, User
 from ..ratelimit import rate_limit
 from ..templates_cfg import templates
+from ..limits import MAX_QUERY_LEN
+from ..utils import without_reader
 
 router = APIRouter()
 
@@ -43,7 +45,7 @@ def _get_public_owner(session: Session, slug: str) -> User:
 
 
 @router.get("/u/{slug}/feed.xml", dependencies=[Depends(rate_limit(60, 60))])
-async def public_feed(
+def public_feed(
     slug: str,
     request: Request,
     session: Session = Depends(get_session, scope="function"),
@@ -51,7 +53,7 @@ async def public_feed(
     owner = _get_public_owner(session, slug)
     links = list(
         session.exec(
-            select(Link)
+            without_reader(select(Link))
             .where(Link.user_id == owner.id, Link.is_public == True)
             .order_by(Link.created_at.desc())
             .limit(100)
@@ -89,7 +91,7 @@ async def public_feed(
 
 @router.get("/u/{slug}", response_class=HTMLResponse,
             dependencies=[Depends(rate_limit(60, 60))])
-async def public_links(
+def public_links(
     slug: str,
     request: Request,
     q: Optional[str] = None,
@@ -99,20 +101,16 @@ async def public_links(
     owner = _get_public_owner(session, slug)
     page_title = owner.public_page_title or "Liens publics"
 
+    # Route synchrone : exécutée dans un thread, elle ne bloque plus les autres comptes.
     # Filtrage en base plutôt qu'en Python : cette route est la seule surface
     # non authentifiée, charger toute la collection à chaque requête en faisait
     # un levier de déni de service.
     stmt = select(Link).where(Link.user_id == owner.id, Link.is_public == True)
     if q:
-        pattern = f"%{q.strip()}%"
-        stmt = stmt.where(
-            or_(
-                Link.title.ilike(pattern),
-                Link.description.ilike(pattern),
-                Link.note.ilike(pattern),
-                Link.url.ilike(pattern),
-            )
-        )
+        q = q.strip()[:MAX_QUERY_LEN]
+        # Jokers échappés : une suite de « % » rendait la comparaison explosive.
+        stmt = stmt.where(or_(*(c.icontains(q, autoescape=True)
+                                for c in (Link.title, Link.description, Link.note, Link.url))))
     if tag:
         # Filtrage en base et non après coup : appliqué en Python sur la page
         # déjà tronquée à _PUBLIC_MAX_LINKS, un tag ne figurant qu'au-delà de
@@ -125,7 +123,7 @@ async def public_links(
 
     links = list(
         session.exec(
-            stmt.order_by(Link.created_at.desc()).limit(_PUBLIC_MAX_LINKS)
+            without_reader(stmt.order_by(Link.created_at.desc()).limit(_PUBLIC_MAX_LINKS))
         ).all()
     )
 

@@ -38,12 +38,13 @@ async def _wayback_archive(link_id: int, user_id: int) -> None:
     status = "failed"
     if _safe_url(url):
         try:
-            resp = await net_guard._http_client.post(
-                f"https://web.archive.org/save/{url}",
-                headers={"User-Agent": "Excerpta/1.0 (+archivage personnel)"},
-                follow_redirects=False,
-                timeout=60,
-            )
+            async with asyncio.timeout(net_guard._TOTAL_DEADLINE):
+                resp = await net_guard._http_client.post(
+                    f"https://web.archive.org/save/{url}",
+                    headers={"User-Agent": "Excerpta/1.0 (+archivage personnel)"},
+                    follow_redirects=False,
+                    timeout=60,
+                )
             if resp.status_code < 400:
                 location = resp.headers.get("location", "") or resp.headers.get("content-location", "")
                 if location:
@@ -93,5 +94,9 @@ async def archive_link(
 async def _archive_many(user_id: int, link_ids: list[int]) -> None:
     """Archivage en masse throttlé (Wayback rate-limit l'archivage anonyme)."""
     for lid in link_ids:
+        with Session(db_engine) as db:
+            owner = db.get(User, user_id)
+            if not owner or not owner.is_active:  # compte supprimé ou désactivé depuis
+                return
         await _wayback_archive(lid, user_id)
         await asyncio.sleep(6)

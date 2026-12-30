@@ -73,7 +73,7 @@ def test_renommage_normalise_la_casse(session):
     session.add(tag)
     session.commit()
 
-    resp = asyncio.run(tags_routes.rename_tag(
+    resp = (tags_routes.rename_tag(
         tag.id, tags_routes.RenameTagBody(name=" Python "), user=user, session=session,
     ))
     assert b'"new_name":"python"' in resp.body
@@ -96,6 +96,6 @@ def test_github_saisi_rejoint_l_etiquette_github_existante(session):
     tags = session.exec(select(Tag).where(Tag.user_id == user.id)).all()
     assert [t.name for t in tags] == ["github"]
 
-    out = asyncio.run(api.api_list_links(q=None, tag="GitHub", group_id=None, page=1,
+    out = (api.api_list_links(q=None, tag="GitHub", group_id=None, page=1,
                                          per_page=30, user=user, session=session))
     assert sorted(lk["url"] for lk in out["links"]) == ["https://a.example", "https://b.example"]

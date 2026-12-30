@@ -61,6 +61,8 @@ async def _reddit_meta(url: str) -> dict | None:
 
 
 async def _fetch_meta(url: str) -> dict:
+    if not _safe_url(url):
+        return {"title": "", "description": "", "favicon_url": ""}
     if urlsplit(url).hostname in _REDDIT_HOSTS:
         meta = await _reddit_meta(url)
         if meta:
@@ -99,8 +101,15 @@ def _parse_meta(html: str, final_url: str) -> dict:
     )
     description_text = desc.get("content", "").strip() if desc else ""
     if not description_text:
-        for p in soup.find_all("p"):
-            text = p.get_text(" ", strip=True)
+        # Bornes : des milliers de <p> imbriqués faisaient relire tout le document à chacun.
+        for p in soup.find_all("p", limit=50):
+            parts, size = [], 0
+            for part in p.stripped_strings:
+                parts.append(part[:400])
+                size += len(parts[-1])
+                if size > 400:
+                    break
+            text = " ".join(parts)
             if len(text) > 80:
                 description_text = text[:400]
                 break

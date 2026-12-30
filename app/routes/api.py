@@ -1,6 +1,6 @@
 from fastapi import APIRouter, BackgroundTasks, Body, Depends, Header, HTTPException, Path, Query, Request
 from pydantic import BaseModel, Field
-from sqlalchemy import func, text
+from sqlalchemy import func, or_, text
 from sqlmodel import Session, select
 from datetime import datetime, timezone
 from typing import List, Optional
@@ -8,8 +8,9 @@ from typing import List, Optional
 from ..database import get_session
 from ..models import Folder, Link, LinkTagLink, Tag, User
 from ..ratelimit import rate_limit
-from ..utils import build_folder_tree, descendant_folder_ids, resolve_api_user
+from ..utils import build_folder_tree, descendant_folder_ids, ids_with_reader, resolve_api_user, without_reader
 from ..demo import assert_link_quota
+from ..limits import MAX_QUERY_LEN
 from .links import (MAX_DESC_LEN, MAX_TAGS_PER_LINK, _fetch_meta,
                     _fts_escape, _safe_url, create_link, extract_and_store_reader)
 
@@ -99,7 +100,7 @@ async def api_fetch_meta(
 
 
 @router.get("/links")
-async def api_list_links(
+def api_list_links(
     q: Optional[str] = Query(default=None),
     tag: Optional[str] = Query(default=None),
     group_id: Optional[int] = Query(default=None),
@@ -108,6 +109,7 @@ async def api_list_links(
     user: User = Depends(_get_api_user),
     session: Session = Depends(get_session, scope="function"),
 ):
+    q = q[:MAX_QUERY_LEN] if q else q
     stmt = select(Link).where(Link.user_id == user.id)
 
     if tag:
@@ -144,15 +146,14 @@ async def api_list_links(
             fts_ids = [r[0] for r in fts_rows]
             stmt = stmt.where(Link.id.in_(fts_ids)) if fts_ids else stmt.where(Link.id < 0)
         except Exception:
-            q_like = f"%{q}%"
-            stmt = stmt.where(
-                Link.title.ilike(q_like) | Link.description.ilike(q_like) | Link.url.ilike(q_like)
-            )
+            stmt = stmt.where(or_(*(c.icontains(q, autoescape=True)
+                                    for c in (Link.title, Link.description, Link.url))))
 
     stmt = stmt.order_by(Link.created_at.desc())
 
     total = session.execute(select(func.count()).select_from(stmt.subquery())).scalar_one()
-    links = session.exec(stmt.offset((page - 1) * per_page).limit(per_page)).all()
+    links = session.exec(without_reader(stmt.offset((page - 1) * per_page).limit(per_page))).all()
+    reader_ids = ids_with_reader(session, links)
 
     return {
         "links": [
@@ -169,7 +170,7 @@ async def api_list_links(
                 "archive_status": lnk.archive_status,
                 "is_broken": lnk.is_broken,
                 "check_status": lnk.check_status,
-                "has_reader": bool(lnk.reader_html) and not lnk.reader_failed,
+                "has_reader": lnk.id in reader_ids and not lnk.reader_failed,
                 "created_at": lnk.created_at.isoformat(),
                 "tags": [t.name for t in lnk.tags],
             }

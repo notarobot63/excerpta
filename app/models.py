@@ -2,7 +2,7 @@ from datetime import datetime, timezone
 from typing import Optional, List
 import secrets
 
-from sqlalchemy import Index
+from sqlalchemy import Index, event, text
 from sqlmodel import SQLModel, Field, Relationship
 # LinkGroupLink supprimé - remplacé par folder_id FK directe sur Link
 
@@ -30,6 +30,8 @@ class User(SQLModel, table=True):
     api_key_hmac: str = Field(default="")
     theme: str = Field(default="light")
     is_admin: bool = Field(default=False)
+    # Droits retirés depuis le panneau : ADMIN_EMAIL ne les rend plus à la connexion.
+    admin_revoked: bool = Field(default=False, sa_column_kwargs={"server_default": "0"})
     is_active: bool = Field(default=True)
     public_page_title: str = Field(default="Liens publics")
     public_slug: Optional[str] = Field(default=None, unique=True, index=True)
@@ -44,6 +46,37 @@ class User(SQLModel, table=True):
     links: List["Link"] = Relationship(back_populates="user")
     tags: List["Tag"] = Relationship(back_populates="user")
     folders: List["Folder"] = Relationship(back_populates="user")
+
+
+class AccountCounter(SQLModel, table=True):
+    """Dernier identifiant de compte attribué (une seule ligne).
+
+    SQLite redonne l'identifiant du dernier compte supprimé au suivant : une
+    tâche encore en cours, ou un ancien cookie, visait alors un autre compte."""
+    __tablename__ = "account_counter"
+    id: Optional[int] = Field(default=None, primary_key=True)
+    last_id: int = Field(default=0)
+
+
+@event.listens_for(User, "before_insert")
+def _never_reuse_account_id(_mapper, connection, user) -> None:
+    if user.id is not None:
+        return
+    last = connection.execute(text(
+        "SELECT MAX(COALESCE((SELECT MAX(id) FROM users), 0),"
+        " COALESCE((SELECT last_id FROM account_counter WHERE id = 1), 0))")).scalar_one()
+    user.id = last + 1
+    connection.execute(text(
+        "INSERT INTO account_counter(id, last_id) VALUES (1, :n)"
+        " ON CONFLICT(id) DO UPDATE SET last_id = :n"), {"n": user.id})
+
+
+class RetiredSlug(SQLModel, table=True):
+    """Ancienne adresse de page publique, réservée au compte qui l'a portée :
+    un autre compte récupérerait sinon ses visiteurs et ses abonnés RSS."""
+    __tablename__ = "retired_slugs"
+    slug: str = Field(primary_key=True)
+    user_id: int
 
 
 class Tag(SQLModel, table=True):

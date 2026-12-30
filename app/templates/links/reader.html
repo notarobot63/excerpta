@@ -87,7 +87,7 @@
       {% if reading_minutes %}<span>{{ ngettext("%(num)d min read", "%(num)d min read", reading_minutes) }}</span>{% endif %}
     </div>
     <div class="reader-content">
-      {{ link.reader_html | safe }}
+      {{ link.reader_html | reader_images }}
     </div>
     {% else %}
     <div class="reader-empty">

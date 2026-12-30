@@ -1,4 +1,6 @@
 import os
+import re
+from html import escape, unescape
 from pathlib import Path
 from urllib.parse import urlparse, urlencode
 from babel.core import Locale, UnknownLocaleError
@@ -10,6 +12,7 @@ import mistune
 from . import i18n
 from .config import settings
 from .csrf import csrf_input
+from .limits import MAX_URL_LEN
 
 templates = Jinja2Templates(directory=Path(__file__).parent / "templates")
 
@@ -65,9 +68,55 @@ def _localedatetime(value, fmt: str = "short") -> str:
 
 templates.env.filters["localedate"] = _localedate
 templates.env.filters["localedatetime"] = _localedatetime
-_md = mistune.create_markdown(escape=True)
+
+
+def _netloc(url: str) -> str:
+    return urlparse(url[:MAX_URL_LEN]).netloc or url[:MAX_URL_LEN]
+
+
+class _NoteRenderer(mistune.HTMLRenderer):
+    """Images des notes servies par notre proxy : le site tiers voyait sinon
+    l'adresse IP de quiconque ouvrait la page."""
+
+    def image(self, text: str, url: str, title=None) -> str:
+        return super().image(text, _proxy_img(url) if _is_remote(url) else url, title)
+
+
+class _PublicNoteRenderer(mistune.HTMLRenderer):
+    """Page publique : le proxy est réservé aux comptes connectés, l'image devient un lien."""
+
+    def image(self, text: str, url: str, title=None) -> str:
+        return self.link(mistune.escape(text or url), url, title)
+
+
+def _is_remote(url: str) -> bool:
+    return url.lower().startswith(("http://", "https://"))
+
+
+_md = mistune.create_markdown(renderer=_NoteRenderer(escape=True))
+_md_public = mistune.create_markdown(renderer=_PublicNoteRenderer(escape=True))
 templates.env.filters["markdown"] = lambda text: Markup(_md(text or ""))
-templates.env.filters["domain"] = lambda url: urlparse(url).netloc or url
+templates.env.filters["markdown_public"] = lambda text: Markup(_md_public(text or ""))
+templates.env.filters["domain"] = _netloc
+
+# La copie lecteur sort de nh3 : attributs toujours entre guillemets doubles.
+_IMG_TAG = re.compile(r'<img\b(?:[^>"]|"[^"]*")*>')
+_ATTR = re.compile(r'([\w-]+)="([^"]*)"')
+
+
+def _reader_images(html: str) -> Markup:
+    """Copie lecteur dont les images distantes passent par le proxy. Fait à
+    l'affichage : la copie enregistrée, que lit aussi l'appli mobile, ne change pas."""
+    def _attr(m) -> str:
+        url = unescape(m[2])
+        if m[1] != "src" or not _is_remote(url):
+            return m[0]
+        return f'src="{escape(_proxy_img(url))}" loading="lazy"'
+
+    return Markup(_IMG_TAG.sub(lambda m: _ATTR.sub(_attr, m[0]), html or ""))
+
+
+templates.env.filters["reader_images"] = _reader_images
 
 _PLACEHOLDER_COLORS = [
     "#2e86ab", "#a23b72", "#f18f01", "#c73e1d", "#3b1f2b",
@@ -76,13 +125,13 @@ _PLACEHOLDER_COLORS = [
 ]
 
 def _domain_color(url: str) -> str:
-    host = urlparse(url).netloc or url
+    host = _netloc(url)
     host = host.removeprefix("www.")
     idx = sum(ord(c) for c in host) % len(_PLACEHOLDER_COLORS)
     return _PLACEHOLDER_COLORS[idx]
 
 def _domain_initial(url: str) -> str:
-    host = urlparse(url).netloc or url
+    host = _netloc(url)
     host = host.removeprefix("www.")
     return host[0].upper() if host else "?"
 

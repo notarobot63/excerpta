@@ -248,7 +248,7 @@
     el.addEventListener('drop', function(e) {
       e.preventDefault();
       el.classList.remove('drop-target');
-      var linkId = window._draggedLinkId || e.dataTransfer.getData('text/plain');
+      var linkId = window._draggedLinkId;
       var folderId = el.dataset.folderId;
       if (!linkId || !folderId) return;
 

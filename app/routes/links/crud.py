@@ -7,7 +7,7 @@ from urllib.parse import urlencode
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
-from sqlalchemy import func, text
+from sqlalchemy import func, or_, text
 from sqlalchemy.exc import IntegrityError
 from pydantic import BaseModel
 from sqlmodel import Session, select
@@ -17,10 +17,11 @@ from ...background import spawn
 from ...database import get_session
 from ...demo import (assert_link_quota, demo_active, demo_rate_limit,
                      is_demo_user, is_demo_user_id)
+from ...limits import MAX_BULK_LINKS, MAX_QUERY_LEN
 from ...models import Folder, Link, LinkTagLink, Tag, User
 from ...ratelimit import rate_limit
 from ...templates_cfg import templates
-from ...utils import (descendant_folder_ids, get_or_create_tags, parse_id,
+from ...utils import (descendant_folder_ids, get_or_create_tags, ids_with_reader, without_reader, parse_id,
                       refresh_link_fts, safe_next, sidebar_data)
 from .archive import _wayback_archive
 from .constants import MAX_DESC_LEN, MAX_NOTE_LEN, MAX_TAGS_PER_LINK, MAX_TITLE_LEN, PER_PAGE
@@ -75,11 +76,14 @@ class BulkTagBody(BaseModel):
 
 def _parse_ids(values) -> list[int]:
     """Identifiants valides de la liste ; le reste est ignoré."""
+    if values and len(values) > MAX_BULK_LINKS:
+        raise HTTPException(status_code=400, detail="Too many links selected")
     return [i for i in map(parse_id, values or []) if i is not None]
 
 
 def _fts_escape(q: str) -> str:
-    words = re.findall(r"\w+", q)
+    # Termes distincts et bornés : chacun fait parcourir l'index commun.
+    words = list(dict.fromkeys(w[:50] for w in re.findall(r"\w+", q[:MAX_QUERY_LEN])))[:10]
     if not words:
         return ""
     # Entre guillemets : sinon AND, OR, NOT ou NEAR sont pris pour des opérateurs
@@ -90,7 +94,7 @@ def _fts_escape(q: str) -> str:
 # ─── List ────────────────────────────────────────────────────────────────────
 
 @router.get("/", response_class=HTMLResponse)
-async def list_links(
+def list_links(
     request: Request,
     q: Optional[str] = None,
     tag: Optional[str] = None,
@@ -99,6 +103,8 @@ async def list_links(
     user: User = Depends(get_current_user),
     session: Session = Depends(get_session, scope="function"),
 ):
+    # Route synchrone : FastAPI l'exécute dans un thread, hors de la boucle.
+    q = q[:MAX_QUERY_LEN] if q else q
     stmt = select(Link).where(Link.user_id == user.id)
     fts_link_ids: list[int] = []
 
@@ -125,10 +131,8 @@ async def list_links(
             stmt = stmt.where(Link.id.in_(fts_link_ids)) if fts_link_ids else stmt.where(Link.id < 0)
         except Exception:
             logger.warning("Requête FTS en échec pour %r, repli sur LIKE", q, exc_info=True)
-            q_like = f"%{q}%"
-            stmt = stmt.where(
-                Link.title.ilike(q_like) | Link.url.ilike(q_like) | Link.description.ilike(q_like)
-            )
+            stmt = stmt.where(or_(*(c.icontains(q, autoescape=True)
+                                    for c in (Link.title, Link.url, Link.description))))
 
     if tag:
         tag_obj = session.exec(
@@ -161,11 +165,11 @@ async def list_links(
         matching = set(session.execute(select(stmt.subquery().c.id)).scalars())
         ranked = [i for i in fts_link_ids if i in matching]
         page_ids = ranked[(page - 1) * PER_PAGE : page * PER_PAGE]
-        by_id = {lk.id: lk for lk in session.exec(select(Link).where(Link.id.in_(page_ids)))}
+        by_id = {lk.id: lk for lk in session.exec(without_reader(select(Link).where(Link.id.in_(page_ids))))}
         links = [by_id[i] for i in page_ids if i in by_id]
     else:
         links = list(session.exec(
-            stmt.order_by(Link.created_at.desc()).offset((page - 1) * PER_PAGE).limit(PER_PAGE)
+            without_reader(stmt.order_by(Link.created_at.desc()).offset((page - 1) * PER_PAGE).limit(PER_PAGE))
         ).all())
 
     def _qs(p: int) -> str:
@@ -183,6 +187,7 @@ async def list_links(
 
     context = {
         "links": links,
+        "reader_ids": ids_with_reader(session, links),
         "total": total,
         "page": page,
         "total_pages": total_pages,
@@ -500,7 +505,7 @@ async def bulk_delete_links(
 ):
     ids = _parse_ids(link_ids)
     if ids:
-        links = session.exec(select(Link).where(Link.id.in_(ids), Link.user_id == user.id)).all()
+        links = session.exec(without_reader(select(Link).where(Link.id.in_(ids), Link.user_id == user.id))).all()
         item_ids = [lk.freshrss_item_id for lk in links]
         for lk in links:
             session.delete(lk)
@@ -581,7 +586,7 @@ async def bulk_move_links(
     new_folder_id = _target_folder_id(session, user.id, body.folder_id)
     if link_ids:
         links = session.exec(
-            select(Link).where(Link.id.in_(link_ids), Link.user_id == user.id)
+            without_reader(select(Link).where(Link.id.in_(link_ids), Link.user_id == user.id))
         ).all()
         # État d'avant relevé en une passe, puis un seul commit : valider dans
         # la boucle ouvrait une transaction par lien, soit une centaine
@@ -610,7 +615,7 @@ async def bulk_tag_links(
     if link_ids and tag_names:
         new_tags = _get_or_create_tags(session, user.id, tag_names)
         links = session.exec(
-            select(Link).where(Link.id.in_(link_ids), Link.user_id == user.id)
+            without_reader(select(Link).where(Link.id.in_(link_ids), Link.user_id == user.id))
         ).all()
         for lk in links:
             existing_tags = list(lk.tags)
@@ -626,7 +631,7 @@ async def bulk_tag_links(
 
 # ─── API metadata fetch ───────────────────────────────────────────────────────
 
-@router.get("/api/fetch-meta", dependencies=[Depends(rate_limit(30, 60))])
+@router.get("/api/fetch-meta", dependencies=[Depends(rate_limit(30, 60)), Depends(demo_rate_limit(40, 3600))])
 async def api_fetch_meta(
     url: str, user: User = Depends(get_current_user), session: Session = Depends(get_session, scope="function")
 ):

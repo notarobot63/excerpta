@@ -9,6 +9,7 @@ import httpx
 import pytest
 from fastapi import HTTPException
 
+from app.models import User
 from app.routes.links import net_guard, proxy
 
 
@@ -33,7 +34,7 @@ def test_svg_refuse_quelle_que_soit_la_casse(monkeypatch, ctype):
             net_guard.set_http_client(client)
             try:
                 await proxy.proxy_image(request=_Req(), url=f"https://img.example/{hash(ctype)}.svg",
-                                        user=None, session=type("S", (), {"close": lambda self: None})())
+                                        user=User(id=1, oidc_sub="s"), session=type("S", (), {"close": lambda self: None})())
             finally:
                 net_guard.set_http_client(original)
 

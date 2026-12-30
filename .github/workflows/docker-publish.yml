@@ -71,8 +71,9 @@ jobs:
             GIT_COMMIT=${{ steps.version.outputs.value }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          # Pas de cache partagé : le job de test, qui exécute du code tiers, pourrait
+          # y déposer une couche que cette image publierait.
+          no-cache: true
 
   # Release GitHub uniquement sur tag v* : les pushes courants sur main
   # produisent une image sha-xxxx sans release.

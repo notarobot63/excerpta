@@ -251,6 +251,14 @@ def _extract_description(item: dict) -> str:
     return BeautifulSoup(content[:_MAX_ITEM_HTML], "html.parser").get_text(" ", strip=True)[:MAX_DESC_LEN]
 
 
+def _parse_item(item: dict) -> tuple[str, str]:
+    try:
+        return _extract_description(item), _extract_thumbnail(item)
+    except ValueError:
+        # « &#999…; » trop long : l'erreur arrêtait toute la synchro du compte.
+        return "", ""
+
+
 async def _parse_items(items: list[dict]) -> list[tuple[str, str]]:
     """(description, vignette) de chaque article, hors de la boucle d'événements."""
     parsed: list[tuple[str, str]] = []
@@ -258,7 +266,7 @@ async def _parse_items(items: list[dict]) -> list[tuple[str, str]]:
         batch = items[i:i + _PARSE_BATCH]
         async with _parse_sem:
             parsed += await asyncio.to_thread(
-                lambda: [(_extract_description(it), _extract_thumbnail(it)) for it in batch])
+                lambda: [_parse_item(it) for it in batch])
     return parsed
 
 
