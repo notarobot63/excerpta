@@ -83,7 +83,7 @@
   function save() {
     fetch('/folders/reorder', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-CSRFToken': getCsrf() },
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': getCsrf() },
       body: JSON.stringify(serialize()),
     });
   }

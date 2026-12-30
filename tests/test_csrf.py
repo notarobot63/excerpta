@@ -94,3 +94,13 @@ def test_get_or_create_token_est_stable_et_persiste_en_session():
     tok2 = csrf._get_or_create_token(req)
     assert tok1 == tok2
     assert session["csrf_token"] == tok1
+
+
+def test_les_pages_envoient_l_en_tete_csrf_attendu():
+    """La page Dossiers envoyait `X-CSRFToken`, que le serveur ignore : l'ordre
+    changé par glisser-déposer était refusé (403) sans message."""
+    from pathlib import Path
+
+    fautifs = [str(f) for motif in ("*.html", "*.js") for f in Path("app").rglob(motif)
+               if "x-csrftoken" in f.read_text(errors="ignore").lower()]
+    assert fautifs == []
