@@ -327,6 +327,16 @@ def get_session():
         yield session
 
 
+def release_connection(session: Session) -> None:
+    """Rend la connexion au pool avant une attente réseau, sans fermer la session.
+
+    Une session garde la sienne jusqu'au commit, même après une simple lecture.
+    Les objets chargés expirent : relever avant l'appel les valeurs utiles
+    pendant l'attente, car les relire reprendrait une connexion.
+    """
+    session.commit()
+
+
 def fail_interrupted_archives() -> None:
     """Au démarrage, passe en échec les archivages interrompus par l'arrêt.
 

@@ -89,11 +89,12 @@ async def extract_and_store_reader(session: Session, link: Link) -> Link:
     simultanées suffisait à faire attendre toutes les autres routes. Même
     correctif que `/api/fetch-meta`.
     """
-    link_id, url = link.id, link.url
+    link_id, url, user_id = link.id, link.url, link.user_id
     session.close()
     data = await _extract_reader(url)
     fresh = session.get(Link, link_id)
-    if fresh is None:  # supprimé pendant l'extraction
+    # Supprimé pendant l'extraction, ou identifiant repris par un autre compte.
+    if fresh is None or fresh.user_id != user_id:
         raise HTTPException(status_code=404)
     if fresh.url != url:  # URL modifiée entre-temps : cette copie n'est plus la sienne
         return fresh

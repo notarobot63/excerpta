@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 from datetime import datetime, timezone
 from typing import Optional
@@ -13,11 +14,13 @@ from sqlmodel import Session, select
 from ..auth import get_current_user
 from ..background import spawn
 from ..crypto import decrypt, encrypt
-from ..database import engine, get_session
+from ..database import engine, get_session, release_connection
 from ..models import Folder, FreshRSSConfig, Link, User
 from ..ratelimit import rate_limit
 from .api import _get_api_user
 from .links import _assert_public_url, _safe_url, refresh_links_meta, safe_request
+from .links.constants import MAX_DESC_LEN, MAX_TITLE_LEN, MAX_URL_LEN
+from .links.enrichment import _parse_sem
 from ..templates_cfg import templates
 from ..utils import sidebar_data
 
@@ -34,6 +37,13 @@ api_router = APIRouter(prefix="/api/v1")
 
 # Plafond d'articles étoilés importés en une passe (anti-DoS mémoire)
 _MAX_STARRED_ITEMS = 5000
+# HTML gardé par article (il ne sert qu'à la description et à la vignette), et
+# pour toute la passe. Au-delà, les articles sont importés sans description.
+_MAX_ITEM_HTML = 32 * 1024
+_MAX_TOTAL_HTML = 20 * 1024 * 1024
+_MAX_HREFS = 10
+# Articles analysés entre deux passages de main aux autres analyses.
+_PARSE_BATCH = 25
 
 
 def _plain_text(resp) -> str:
@@ -143,7 +153,34 @@ def unstar_in_background(session: Session, user_id: int, item_ids: list) -> None
         return
     config = session.exec(select(FreshRSSConfig).where(FreshRSSConfig.user_id == user_id)).first()
     if config and config.freshrss_url:
-        spawn(unstar_items(config, ids), name=f"unstar-deleted-{user_id}")
+        spawn(unstar_items(_snapshot(config), ids), name=f"unstar-deleted-{user_id}")
+
+
+def _compact(item: dict) -> dict:
+    """L'article réduit aux champs utilisés, chacun borné. Le plafond en nombre
+    ne suffisait pas : 5000 articles de taille libre épuisaient la mémoire."""
+    def _hrefs(key: str) -> list[dict]:
+        return [{"href": str(s.get("href") or ""), "type": str(s.get("type") or "")[:100]}
+                for s in (item.get(key) or [])[:_MAX_HREFS]
+                if len(str(s.get("href") or "")) <= MAX_URL_LEN]
+
+    item_id, published = item.get("id"), item.get("published")
+    return {
+        "id": str(item_id) if item_id and len(str(item_id)) <= 500 else None,
+        "title": str(item.get("title") or "")[:MAX_TITLE_LEN],
+        "published": published if isinstance(published, (int, float)) else str(published or "")[:20],
+        "canonical": _hrefs("canonical"),
+        "alternate": _hrefs("alternate"),
+        "enclosure": _hrefs("enclosure"),
+        "summary": {"content": str((item.get("summary") or {}).get("content") or "")[:_MAX_ITEM_HTML]},
+    }
+
+
+def _read_page(content: bytes) -> tuple[list[dict], str | None, int]:
+    """Une page d'articles : articles réduits, suite éventuelle, nombre reçu."""
+    data = json.loads(content)
+    batch = data.get("items") or []
+    return [_compact(i) for i in batch[:_MAX_STARRED_ITEMS]], data.get("continuation"), len(batch)
 
 
 async def _greader_starred(base_url: str, auth: str) -> list[dict]:
@@ -153,6 +190,7 @@ async def _greader_starred(base_url: str, auth: str) -> list[dict]:
     )
     headers = {"Authorization": f"GoogleLogin auth={auth}"}
     items: list[dict] = []
+    html_size = 0
     continuation: str | None = None
     while True:
         params: dict = {"output": "json", "n": 200}
@@ -164,15 +202,17 @@ async def _greader_starred(base_url: str, auth: str) -> list[dict]:
         if resp.status_code != 200:
             # Une liste vide ou partielle passerait pour une synchro réussie.
             raise RuntimeError(f"FreshRSS: starred items unavailable (HTTP {resp.status_code})")
-        data = resp.json()
-        batch = data.get("items", [])
+        batch, continuation, received = await asyncio.to_thread(_read_page, resp.content)
+        for item in batch:
+            html_size += len(item["summary"]["content"])
+            if html_size > _MAX_TOTAL_HTML:
+                item["summary"]["content"] = ""
         items.extend(batch)
         # Plafond anti-DoS : borne l'ingestion mémoire sur un compte hostile/volumineux
         if len(items) >= _MAX_STARRED_ITEMS:
             del items[_MAX_STARRED_ITEMS:]
             break
-        continuation = data.get("continuation")
-        if not continuation or len(batch) < 200:
+        if not continuation or received < 200:
             break
     return items
 
@@ -196,12 +236,30 @@ def _extract_thumbnail(item: dict) -> str:
     summary = item.get("summary") or {}
     content = summary.get("content", "")
     if content:
-        soup = BeautifulSoup(content, "html.parser")
+        soup = BeautifulSoup(content[:_MAX_ITEM_HTML], "html.parser")
         for img in soup.find_all("img", src=True):
             src = img["src"].strip()
-            if src.startswith("http") and _safe_url(src):
+            if src.startswith("http") and len(src) <= MAX_URL_LEN and _safe_url(src):
                 return src
     return ""
+
+
+def _extract_description(item: dict) -> str:
+    content = (item.get("summary") or {}).get("content") or ""
+    if not content:
+        return ""
+    return BeautifulSoup(content[:_MAX_ITEM_HTML], "html.parser").get_text(" ", strip=True)[:MAX_DESC_LEN]
+
+
+async def _parse_items(items: list[dict]) -> list[tuple[str, str]]:
+    """(description, vignette) de chaque article, hors de la boucle d'événements."""
+    parsed: list[tuple[str, str]] = []
+    for i in range(0, len(items), _PARSE_BATCH):
+        batch = items[i:i + _PARSE_BATCH]
+        async with _parse_sem:
+            parsed += await asyncio.to_thread(
+                lambda: [(_extract_description(it), _extract_thumbnail(it)) for it in batch])
+    return parsed
 
 
 # ── Sync core ─────────────────────────────────────────────────────────────────
@@ -274,6 +332,8 @@ async def _assert_safe_freshrss_url(url: str) -> None:
 # (désétoilage) entre la lecture des URL existantes et l'insertion des
 # nouvelles : deux passes simultanées inséraient les mêmes liens en double.
 _sync_locks: dict[int, asyncio.Lock] = {}
+# Un serveur FreshRSS lent ne doit pas bloquer la synchro des autres comptes.
+_SYNC_USER_DEADLINE = 300
 
 
 def sync_error_message(exc: Exception) -> str:
@@ -288,22 +348,55 @@ def sync_error_message(exc: Exception) -> str:
 async def sync_user(config: FreshRSSConfig, session: Session) -> int:
     """Sync les étoilés FreshRSS d'un utilisateur. Retourne le nombre de liens ajoutés."""
     lock = _sync_locks.setdefault(config.user_id, asyncio.Lock())
-    async with lock:
-        # Une passe concurrente a pu écrire pendant l'attente (synced_count,
-        # folder_id) : repartir de l'état en base.
-        session.refresh(config)
+    # Ni l'attente du verrou ni celle du serveur ne gardent de connexion : une
+    # quinzaine de synchros en attente épuisaient le pool et gelaient l'application.
+    release_connection(session)
+    async with lock, asyncio.timeout(_SYNC_USER_DEADLINE):
         return await _sync_user(config, session)
 
 
+def _snapshot(config: FreshRSSConfig) -> FreshRSSConfig:
+    """Copie hors session, lisible pendant une attente réseau."""
+    return FreshRSSConfig(id=config.id, user_id=config.user_id, freshrss_url=config.freshrss_url,
+                          freshrss_user=config.freshrss_user, freshrss_token=config.freshrss_token)
+
+
+def _reload(config_id: int, before: FreshRSSConfig, session: Session) -> FreshRSSConfig:
+    """La configuration après l'attente, si c'est encore la même. Compte supprimé,
+    identifiant réattribué ou serveur changé : ne rien écrire."""
+    config = session.get(FreshRSSConfig, config_id, populate_existing=True)
+    if not config or (config.user_id, config.freshrss_url) != (before.user_id, before.freshrss_url):
+        raise RuntimeError("FreshRSS settings changed during the sync")
+    return config
+
+
 async def _sync_user(config: FreshRSSConfig, session: Session) -> int:
+    session.refresh(config)  # une passe concurrente a pu écrire pendant l'attente du verrou
+    source = _snapshot(config)
+    release_connection(session)
     try:
-        await _assert_safe_freshrss_url(config.freshrss_url)
+        await _assert_safe_freshrss_url(source.freshrss_url)
     except ValueError as exc:
         raise RuntimeError(str(exc))
-    auth = await _greader_auth(config.freshrss_url, config.freshrss_user, decrypt(config.freshrss_token))
-    items = await _greader_starred(config.freshrss_url, auth)
+    auth = await _greader_auth(source.freshrss_url, source.freshrss_user, decrypt(source.freshrss_token))
+    items = await _greader_starred(source.freshrss_url, auth)
 
-    candidate_urls = [u for u in (_extract_url(i) for i in items) if u]
+    by_url: dict[str, dict] = {}
+    for item in items:
+        url = _extract_url(item)
+        if url:
+            by_url.setdefault(url, item)
+    candidate_urls = list(by_url)
+    known: set = set()
+    if candidate_urls:
+        known = set(session.exec(
+            select(Link.url).where(Link.user_id == source.user_id, Link.url.in_(candidate_urls))).all())
+        release_connection(session)
+    fresh_urls = [u for u in candidate_urls if u not in known]
+    parsed = dict(zip(fresh_urls, await _parse_items([by_url[u] for u in fresh_urls])))
+
+    # Plus aucune attente d'ici au commit.
+    config = _reload(source.id, source, session)
     if not candidate_urls:
         # Rien d'étoilé : la synchro a bien eu lieu. Sorti avant la création du
         # dossier, pour ne pas en recréer un vide à qui vient de le supprimer.
@@ -330,7 +423,7 @@ async def _sync_user(config: FreshRSSConfig, session: Session) -> int:
         params,
     ).fetchall()
     existing_urls = {row[1] for row in existing_rows}
-    url_to_item_id = {_extract_url(i): i.get("id") for i in items if _extract_url(i) and i.get("id")}
+    url_to_item_id = {u: i.get("id") for u, i in by_url.items() if i.get("id")}
     # Self-healing : un lien importé depuis FreshRSS, encore étoilé mais sorti
     # du dossier, doit être désétoilé (rattrape les désétoilages au
     # déplacement qui auraient échoué). Tous les existing_rows correspondent
@@ -353,28 +446,15 @@ async def _sync_user(config: FreshRSSConfig, session: Session) -> int:
                 )
         elif current_item_id:
             orphan_item_ids.append(current_item_id)
-    if orphan_item_ids:
-        # Valider avant d'attendre le réseau : la création du dossier et le
-        # backfill ci-dessus ont ouvert une transaction d'écriture, et SQLite
-        # n'admet qu'un écrivain. Tenue pendant les désétoilages (plusieurs
-        # secondes), elle faisait échouer toute autre écriture en « database is
-        # locked » au bout du busy_timeout.
-        session.commit()
-        await unstar_items(config, orphan_item_ids)
 
     new_links: list[Link] = []
-    for item in items:
-        url = _extract_url(item)
-        if not url or url in existing_urls:
+    for url, item in by_url.items():
+        # Absent de `parsed` : lien supprimé pendant l'analyse, repris au passage suivant.
+        if url in existing_urls or url not in parsed:
             continue
 
         title = (item.get("title") or "").strip() or url
-        description = ""
-        summary = item.get("summary") or {}
-        if summary.get("content"):
-            description = BeautifulSoup(
-                summary["content"], "html.parser"
-            ).get_text(" ", strip=True)[:2000]
+        description, thumbnail = parsed[url]
 
         pub_ts = item.get("published")
         try:
@@ -389,7 +469,7 @@ async def _sync_user(config: FreshRSSConfig, session: Session) -> int:
             description=description,
             note="",
             favicon_url="",
-            thumbnail_url=_extract_thumbnail(item),
+            thumbnail_url=thumbnail,
             folder_id=folder.id,
             freshrss_item_id=item.get("id") or None,
             **({"created_at": created, "updated_at": created} if created else {}),
@@ -406,15 +486,17 @@ async def _sync_user(config: FreshRSSConfig, session: Session) -> int:
     config.last_sync = datetime.now(timezone.utc).replace(tzinfo=None)
     config.synced_count += len(new_links)
     session.add(config)
+    to_refresh = [(link.id, link.url) for link in new_links]
     session.commit()
 
-    if new_links:
-        spawn(refresh_links_meta([(l.id, l.url) for l in new_links]), name="freshrss-refresh")
+    if to_refresh:
+        spawn(refresh_links_meta(to_refresh), name="freshrss-refresh")
+    if orphan_item_ids:
+        # Après le commit : ni connexion ni verrou d'écriture SQLite pendant ces
+        # requêtes, qui faisaient échouer les autres écritures (« database is locked »).
+        await unstar_items(source, orphan_item_ids)
 
-    return len(new_links)
-
-
-_SYNC_USER_DEADLINE = 300
+    return len(to_refresh)
 
 
 async def sync_all_enabled() -> None:
@@ -435,10 +517,8 @@ async def sync_all_enabled() -> None:
                 # Revérifié ici : le compte a pu être désactivé depuis la liste.
                 if not fresh or not fresh.is_enabled or not owner or not owner.is_active:
                     continue
-                # Un serveur FreshRSS lent ne doit pas bloquer la synchro des autres.
-                async with asyncio.timeout(_SYNC_USER_DEADLINE):
-                    added = await sync_user(fresh, session)
-                logger.info("FreshRSS sync user_id=%d : +%d liens", fresh.user_id, added)
+                added = await sync_user(fresh, session)
+                logger.info("FreshRSS sync user_id=%d : +%d liens", cfg.user_id, added)
         except TimeoutError:
             logger.warning("FreshRSS sync timeout user_id=%d", cfg.user_id)
         except Exception as exc:
@@ -460,10 +540,11 @@ async def api_freshrss_sync(
             status_code=404,
             detail="No active FreshRSS configuration for this user",
         )
+    user_id = user.id
     try:
         added = await sync_user(config, session)
     except Exception as exc:
-        logger.warning("FreshRSS sync (API) failed user_id=%d", user.id, exc_info=True)
+        logger.warning("FreshRSS sync (API) failed user_id=%d", user_id, exc_info=True)
         raise HTTPException(status_code=502, detail=sync_error_message(exc))
     return {
         "added": added,
@@ -494,7 +575,16 @@ async def freshrss_settings_form(
     )
 
 
-@settings_router.post("/settings/freshrss")
+def _origin(url: str) -> tuple:
+    parsed = urlsplit(url)
+    try:
+        port = parsed.port
+    except ValueError:
+        port = None
+    return parsed.scheme, parsed.hostname, port or {"http": 80, "https": 443}.get(parsed.scheme)
+
+
+@settings_router.post("/settings/freshrss", dependencies=[Depends(rate_limit(30, 3600))])
 async def freshrss_settings_save(
     request: Request,
     freshrss_url: str = Form(""),
@@ -505,7 +595,9 @@ async def freshrss_settings_save(
     current_user: User = Depends(get_current_user),
     session: Session = Depends(get_session, scope="function"),
 ):
-    url = normalise_base_url(freshrss_url)
+    user_id = current_user.id
+    release_connection(session)  # la résolution DNS peut durer
+    url = normalise_base_url(freshrss_url[:MAX_URL_LEN])
     if url:
         try:
             await _assert_safe_freshrss_url(url)
@@ -513,10 +605,16 @@ async def freshrss_settings_save(
             raise HTTPException(status_code=400, detail="Invalid FreshRSS URL or private address")
 
     config = session.exec(
-        select(FreshRSSConfig).where(FreshRSSConfig.user_id == current_user.id)
+        select(FreshRSSConfig).where(FreshRSSConfig.user_id == user_id)
     ).first()
     if not config:
-        config = FreshRSSConfig(user_id=current_user.id)
+        config = FreshRSSConfig(user_id=user_id)
+
+    if config.freshrss_token and not freshrss_token.strip() and _origin(url) != _origin(config.freshrss_url):
+        # Le mot de passe a été saisi pour l'ancien serveur : jamais envoyé au nouveau.
+        if url:
+            return RedirectResponse(url="/settings/freshrss?token_needed=1", status_code=303)
+        config.freshrss_token = ""
 
     config.freshrss_url = url
     config.freshrss_user = freshrss_user.strip()[:200]
@@ -551,11 +649,12 @@ async def freshrss_sync_now(
     ).first()
     if not config or not config.freshrss_url:
         raise HTTPException(status_code=400, detail="Missing FreshRSS configuration")
+    user_id = current_user.id
     try:
         added = await sync_user(config, session)
     except Exception as exc:
         # Seules les RuntimeError étaient attrapées : une panne réseau ou une
         # réponse illisible finissait en erreur 500.
-        logger.warning("FreshRSS sync failed user_id=%d", current_user.id, exc_info=True)
+        logger.warning("FreshRSS sync failed user_id=%d", user_id, exc_info=True)
         raise HTTPException(status_code=502, detail=sync_error_message(exc))
     return RedirectResponse(url=f"/settings/freshrss?synced={added}", status_code=303)

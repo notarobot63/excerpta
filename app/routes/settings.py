@@ -23,7 +23,7 @@ from ..models import Folder, FreshRSSConfig, Link, LinkTagLink, Tag, User
 from ..netscape import build_bookmarks, parse_bookmarks
 from ..ratelimit import rate_limit
 from ..templates_cfg import templates
-from ..utils import get_or_create_tags, refresh_link_fts, sidebar_data, slugify
+from ..utils import get_or_create_tags, refresh_link_fts, set_new_api_key, sidebar_data, slugify
 from .freshrss import forget_freshrss_folder, freshrss_folder
 from .links import (_archive_many, _assert_public_url, _fetch_and_update_meta,
                      _safe_stream, _safe_url, _UnsafeRedirect, hostname_exists,
@@ -205,6 +205,20 @@ async def save_organization(
     session.add(user)
     session.commit()
     return RedirectResponse(url="/settings?saved=organization", status_code=303)
+
+
+# ── Clé API ───────────────────────────────────────────────────────────────────
+
+@router.post("/settings/regen-key", dependencies=[Depends(rate_limit(10, 3600)), Depends(forbid_in_demo_dep)])
+async def regen_own_key(
+    user: User = Depends(get_current_user),
+    session: Session = Depends(get_session, scope="function"),
+):
+    set_new_api_key(user)
+    session.add(user)
+    session.commit()
+    logger.info("user#%s regenerated their API key", user.id)
+    return RedirectResponse(url="/settings?saved=api-key#api-key", status_code=303)
 
 
 # ── QR code Android ───────────────────────────────────────────────────────────

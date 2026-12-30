@@ -818,6 +818,10 @@ msgid ""
 msgstr ""
 
 #: app/templates/settings/feed_import.html:15
+#: app/templates/settings/freshrss.html:13
+msgid "Not saved: the server changed, enter its API token again."
+msgstr ""
+
 #: app/templates/settings/freshrss.html:10
 msgid "Settings saved."
 msgstr ""

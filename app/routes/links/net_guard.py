@@ -12,7 +12,9 @@ import re
 import socket
 import time
 import zlib
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
+from http.cookiejar import CookieJar, DefaultCookiePolicy
 from urllib.parse import urlparse
 
 import httpcore
@@ -26,6 +28,22 @@ _http_client: httpx.AsyncClient | None = None
 def set_http_client(client: httpx.AsyncClient) -> None:
     global _http_client
     _http_client = client
+
+
+def no_cookies() -> CookieJar:
+    """Pot qui refuse tout, pour le client partagé par tous les comptes.
+
+    Celui de httpx gardait les cookies de chaque site visité et les renvoyait
+    aux requêtes des autres comptes (audit 12-30)."""
+    return CookieJar(policy=DefaultCookiePolicy(allowed_domains=[]))
+
+
+def _with_cookies(kwargs: dict, jar: httpx.Cookies, url: str) -> dict:
+    probe = httpx.Request("GET", url)
+    jar.set_cookie_header(probe)
+    if "cookie" not in probe.headers:
+        return kwargs
+    return {**kwargs, "headers": {**(kwargs.get("headers") or {}), "Cookie": probe.headers["cookie"]}}
 
 
 # Plafonds de téléchargement (anti-DoS mémoire)
@@ -207,6 +225,9 @@ def _dns_cache_store(hostname: str, expiry: float, result: bool, now: float) -> 
 
 
 _DNS_TIMEOUT = 10.0
+# Threads réservés au DNS : le délai libère l'appelant, pas le thread, et des noms
+# lents occupaient l'exécuteur commun, dont dépend toute l'analyse des pages.
+_dns_executor = ThreadPoolExecutor(max_workers=32, thread_name_prefix="dns")
 
 
 async def _getaddrinfo(hostname: str):
@@ -214,7 +235,7 @@ async def _getaddrinfo(hostname: str):
     # Une zone DNS lente ne doit pas faire attendre l'appelant indéfiniment.
     # TimeoutError hérite d'OSError : les appelants la traitent déjà comme un échec.
     return await asyncio.wait_for(
-        loop.run_in_executor(None, socket.getaddrinfo, hostname, None), _DNS_TIMEOUT)
+        loop.run_in_executor(_dns_executor, socket.getaddrinfo, hostname, None), _DNS_TIMEOUT)
 
 _PRIVATE_NETS = [
     ipaddress.ip_network("10.0.0.0/8"),
@@ -458,8 +479,12 @@ async def _safe_stream(method: str, url: str, same_host_only: bool = False, **kw
     """
     remaining = _MAX_REDIRECTS
     current = url
+    # Le temps de cette chaîne seulement : certains sites posent un cookie puis
+    # redirigent vers la même page, et boucleraient sans lui.
+    jar = httpx.Cookies()
     while True:
-        async with _http_client.stream(method, current, follow_redirects=False, **kwargs) as resp:
+        async with _http_client.stream(method, current, follow_redirects=False,
+                                       **_with_cookies(kwargs, jar, current)) as resp:
             # Adresse réellement contactée, et non celle qu'on avait résolue :
             # c'est ce qui ferme la fenêtre de rebinding DNS. Contrôlé à chaque
             # saut, la cible d'une redirection étant tout aussi rebindable.
@@ -469,6 +494,7 @@ async def _safe_stream(method: str, url: str, same_host_only: bool = False, **kw
                 yield resp
                 return
             status = resp.status_code
+            jar.extract_cookies(resp)
         # Comme un navigateur (RFC 9110) : 303, et 301/302 sur un POST, se
         # suivent en GET sans corps. Seuls 307/308 rejouent méthode et corps.
         if status == 303 or (status in (301, 302) and method.upper() == "POST"):

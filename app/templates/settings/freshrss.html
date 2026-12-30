@@ -9,6 +9,9 @@
   {% if request.query_params.get('saved') is not none %}
   <p style="font-size:0.85rem;color:var(--color-success);margin:0 0 0.75rem;">✓ {{ _("Settings saved.") }}</p>
   {% endif %}
+  {% if request.query_params.get('token_needed') is not none %}
+  <p style="font-size:0.85rem;color:var(--color-danger, #c0392b);margin:0 0 0.75rem;">{{ _("Not saved: the server changed, enter its API token again.") }}</p>
+  {% endif %}
   {% if request.query_params.get('synced') is not none %}
   <p style="font-size:0.85rem;color:var(--color-success);margin:0 0 0.75rem;">✓ {{ _("Sync complete.") }}</p>
   {% endif %}

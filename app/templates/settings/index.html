@@ -149,11 +149,19 @@
     <a href="{{ bookmarklet|e }}" class="btn btn-primary"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="vertical-align:-2px;margin-right:0.3rem;"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>{{ _("Add to Excerpta") }}</a>
 
     {% if not demo_mode() %}{# démo : la clé API et le QR ouvriraient un accès programmatique à l'espace #}
-    <div class="settings-row" style="display:block;">
+    <div class="settings-row" id="api-key" style="display:block;">
       <p class="settings-row-label" style="font-weight:500;margin:0 0 0.5rem;">{{ _("API key") }}</p>
       <div style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;">
         <code style="font-family:monospace;background:var(--bg);padding:0.25rem 0.5rem;border-radius:4px;word-break:break-all;">{{ api_key_plain|e }}</code>
         <button class="btn btn-sm btn-ghost" id="copy-apikey-btn" data-value="{{ api_key_plain|e }}">{{ _("Copy") }}</button>
+        <form action="/settings/regen-key" method="post" style="margin:0;"
+              data-confirm="{{ _("Regenerate the API key? The current one will stop working.") }}">
+          {{ csrf_input(request) }}
+          <button type="submit" class="btn btn-sm btn-ghost">{{ _("Regenerate") }}</button>
+        </form>
+        {% if request.query_params.get('saved') == 'api-key' %}
+        <span style="font-size:0.82rem;color:var(--color-success);">{{ _("Saved.") }}</span>
+        {% endif %}
       </div>
     </div>
 

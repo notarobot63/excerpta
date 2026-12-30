@@ -183,7 +183,7 @@ Required GitLab CI/CD variables:
 
 ## REST API
 
-Authentication via API key (visible in Settings → Account):
+Authentication via API key (visible in Settings → Adding links):
 
 ```http
 GET /api/v1/links

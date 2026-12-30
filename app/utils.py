@@ -1,11 +1,19 @@
 import re
+import secrets
 import unicodedata
 
 from sqlalchemy import text
 from sqlmodel import Session, select
 
-from .crypto import hmac_key
+from .crypto import encrypt, hmac_key
 from .models import Folder, Link, Tag, User
+
+
+def set_new_api_key(user) -> None:
+    """Remplace la clé API du compte ; l'ancienne cesse de fonctionner au commit."""
+    key = secrets.token_urlsafe(32)
+    user.api_key = encrypt(key)
+    user.api_key_hmac = hmac_key(key)
 
 
 def resolve_api_user(session: Session, x_api_key: str) -> User | None:

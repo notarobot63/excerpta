@@ -525,7 +525,7 @@ def test_greader_starred_lit_une_reponse_compressee(
 
     items = asyncio.run(freshrss_mod._greader_starred(base, "jeton"))
 
-    assert items == [{"id": "1"}]
+    assert [i["id"] for i in items] == ["1"]
 
 
 # ── Résolution DNS temporairement indisponible ────────────────────────────────

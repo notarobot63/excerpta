@@ -832,6 +832,10 @@ msgstr ""
 "dossier de votre choix."
 
 #: app/templates/settings/feed_import.html:15
+#: app/templates/settings/freshrss.html:13
+msgid "Not saved: the server changed, enter its API token again."
+msgstr "Non enregistré : le serveur a changé, saisissez à nouveau son jeton API."
+
 #: app/templates/settings/freshrss.html:10
 msgid "Settings saved."
 msgstr "Configuration sauvegardée."

@@ -39,7 +39,7 @@ The full selector is in **Settings → Appearance**.
 
 ## API key
 
-The REST API key is generated automatically when the account is created. It is visible and can be regenerated in **Settings → Account**. It is stored as an HMAC - the plaintext value is never kept server-side.
+The REST API key is generated automatically when the account is created. It can be viewed and regenerated in **Settings → Adding links**. It is stored encrypted, with an HMAC fingerprint for lookups.
 
 ## Bookmarklet
 

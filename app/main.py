@@ -38,7 +38,7 @@ from .routes.freshrss import api_router as freshrss_api_router
 from .routes.freshrss import sync_all_enabled
 from .routes.feed_import import settings_router as feed_import_router, sync_due_feeds
 from .routes.links import warm_img_cache, set_http_client as links_set_client
-from .routes.links.net_guard import guarded_transport
+from .routes.links.net_guard import guarded_transport, no_cookies
 
 logger = logging.getLogger("excerpta")
 
@@ -103,6 +103,7 @@ async def lifespan(app: FastAPI):
         transport=guarded_transport(limits=httpx.Limits(max_connections=50, max_keepalive_connections=20)),
         # Un proxy d'environnement ferait contrôler son IP au lieu de la cible.
         trust_env=False,
+        cookies=no_cookies(),
     ) as http_client:
         # Client unique, injecté dans net_guard : freshrss et settings passent
         # tous deux par ses helpers (safe_request / _safe_stream) et n'ont donc

@@ -29,4 +29,4 @@ X-API-Key: <key>
 If scanning isn't possible, enter manually in the app:
 
 - **Instance URL**: `https://your-instance.example.com`
-- **API key**: available in Settings → Account
+- **API key**: available in Settings → Adding links
