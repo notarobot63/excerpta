@@ -33,11 +33,12 @@ _MAX_IMG_BYTES = 10 * 1024 * 1024   # 10 Mo pour une image proxifiée
 _WARMUP_MAX_LINKS = 500
 # Liste fermée, comparée à l'identique. Un contrôle par préfixe laissait passer
 # « image/png, text/html », que le navigateur lit comme du HTML : la page
-# s'exécutait sur notre origine (audit 12-30). SVG absent : il peut porter du script.
+# s'exécutait sur notre origine (audit 12-30).
+_SVG = "image/svg+xml"
 _IMG_TYPES = frozenset({
     "image/png", "image/apng", "image/jpeg", "image/jpg", "image/pjpeg", "image/gif", "image/webp", "image/avif",
     "image/bmp", "image/x-ms-bmp", "image/x-icon", "image/vnd.microsoft.icon", "image/ico", "image/icon",
-    "image/jxl", "image/heic", "image/heif", "image/tiff",
+    "image/jxl", "image/heic", "image/heif", "image/tiff", _SVG,
 })
 
 
@@ -45,6 +46,16 @@ def _image_type(resp) -> str | None:
     """Type de l'image, ou None si ce n'est pas exactement un type autorisé."""
     ctype = resp.headers.get("content-type", "image/jpeg").split(";")[0].strip().lower()
     return ctype if ctype in _IMG_TYPES else None
+
+
+def _image_response(content: bytes, content_type: str, etag: str) -> Response:
+    headers = {"Cache-Control": "public, max-age=86400", "ETag": etag, "Cross-Origin-Resource-Policy": "cross-origin"}
+    if content_type == _SVG:
+        # Un SVG peut porter du script. Dans une balise <img>, aucun navigateur ne
+        # l'exécute ; ouvert directement, il est téléchargé au lieu d'être affiché, et
+        # la CSP `sandbox` de cette route (app/main.py) le neutraliserait de toute façon.
+        headers["Content-Disposition"] = 'attachment; filename="image.svg"'
+    return Response(content=content, media_type=content_type, headers=headers)
 
 
 def _cache_key(user_id: int, url: str) -> tuple:
@@ -163,11 +174,7 @@ async def proxy_image(
                 _img_cache.move_to_end(key)
             if content is None:
                 raise HTTPException(status_code=404)
-            return Response(
-                content=content,
-                media_type=content_type,
-                headers={"Cache-Control": "public, max-age=86400", "ETag": etag, "Cross-Origin-Resource-Policy": "cross-origin"},
-            )
+            return _image_response(content, content_type, etag)
         async with _img_cache_lock:
             _cache_drop(key)
 
@@ -191,11 +198,7 @@ async def proxy_image(
                 raise HTTPException(status_code=413)
         async with _img_cache_lock:
             _cache_store(key, time.time() + _IMG_CACHE_TTL, content_type, content)
-        return Response(
-            content=content,
-            media_type=content_type,
-            headers={"Cache-Control": "public, max-age=86400", "ETag": etag, "Cross-Origin-Resource-Policy": "cross-origin"},
-        )
+        return _image_response(content, content_type, etag)
     except HTTPException:
         raise
     except Exception:

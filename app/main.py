@@ -228,7 +228,7 @@ async def security_headers(request: Request, call_next):
     )
     if request.url.path == "/proxy/img":
         # Contenu venu d'un tiers : même ouvert directement, il ne s'exécute pas.
-        csp = "default-src 'none'; sandbox; frame-ancestors 'none'"
+        csp = "default-src 'none'; style-src 'unsafe-inline'; sandbox; frame-ancestors 'none'"
     response.headers["Content-Security-Policy"] = csp
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["X-Content-Type-Options"] = "nosniff"

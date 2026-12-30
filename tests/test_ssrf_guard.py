@@ -296,11 +296,6 @@ def test_assert_public_url_rejette_ipv4_mapped(interne, http_client):
     assert asyncio.run(links_mod._assert_public_url(url)) is False
 
 
-def test_svg_refuse_par_le_proxy():
-    """Un SVG servi depuis notre origine peut porter du script."""
-    assert "image/svg+xml" not in proxy_mod._IMG_TYPES
-
-
 # ── safe_request : la même garde pour les appels d'API ────────────────────────
 
 def test_safe_request_refuse_une_url_privee(interne, http_client):
