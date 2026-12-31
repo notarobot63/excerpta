@@ -8,7 +8,7 @@ All API requests require an API key in the header:
 X-API-Key: <your-api-key>
 ```
 
-The key is available in **Settings → Account**.
+The key is available in **Settings → Adding links**.
 
 **Rate limit:** 60 requests / minute per key.
 

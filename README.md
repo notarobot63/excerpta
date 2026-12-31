@@ -206,7 +206,7 @@ Endpoints:
 
 ## Android app
 
-The **excerpta-android** companion app lets you quickly add links from the Android system share menu. It is configured by scanning the QR code available in **Settings → Account**.
+The **excerpta-android** companion app lets you quickly add links from the Android system share menu. It is configured by scanning the QR code available in **Settings → Adding links**.
 
 > Available at [notarobot63/excerpta-android](https://github.com/notarobot63/excerpta-android).
 
