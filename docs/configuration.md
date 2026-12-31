@@ -23,7 +23,7 @@ Excerpta uses OIDC with the PKCE flow. Any compatible provider is supported.
 
 ## Themes
 
-9 palettes available, each with a light and dark variant. The light/dark toggle is accessible from the sidebar. The choice is remembered in the browser.
+7 palettes available, each with a light and dark variant. The light/dark toggle is accessible from the sidebar. The choice is remembered in the browser.
 
 | Palette | Light | Dark |
 |---|---|---|

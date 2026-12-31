@@ -186,12 +186,12 @@ curl -X POST https://your-instance.example.com/api/v1/freshrss/sync \
 
 ---
 
-### GET /public/feed.xml
+### GET /u/{slug}/feed.xml
 
-Public RSS feed, no authentication required. Returns the 100 most recent public links in RSS 2.0 format.
+RSS feed of a user's public page, no authentication required. Returns their 100 most recent public links in RSS 2.0 format.
 
 ```bash
-curl https://your-instance.example.com/public/feed.xml
+curl https://your-instance.example.com/u/<slug>/feed.xml
 ```
 
 Also available via the `<link rel="alternate">` tag on the public page (auto-detected by RSS readers).

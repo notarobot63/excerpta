@@ -55,10 +55,10 @@
 - **FreshRSS sync**: automatic import of starred articles every N minutes (configurable)
 - **RSS/Atom feed import**: several feeds per account, each with its own folder and sync interval; every entry becomes a link
 - **Browser bookmarklet** for quick add from any page
-- **Android app** (excerpta-android): built-in configuration QR code (`GET /settings/android-qr.png`)
+- **Android app** (excerpta-android): configuration QR code in the settings
 
 ### Interface
-- **9 CSS themes**: light, dark, dracula, nord, nord-dark, catppuccin, gruvbox, solarized, rosepine - one-click light/dark toggle
+- **7 color palettes**, each with a light and a dark variant: default, Nord, Dracula, Catppuccin, Gruvbox, Solarized, Rosé Pine - one-click light/dark toggle
 - og:image thumbnails with server-side proxy (bypasses Firefox's CORP/ORB restrictions)
 - Colorful visual placeholder for links without a thumbnail
 - Responsive - works on mobile and desktop

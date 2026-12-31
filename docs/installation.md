@@ -100,8 +100,8 @@ ownership, the application starts and then exits on
 `attempt to write a readonly database`. With the container stopped:
 
 ```bash
-docker compose -f docker-compose.prod.yml down
-docker run --rm -v excerpta_data:/data alpine chown -R 10001:0 /data
+docker stop excerpta
+docker run --rm --volumes-from excerpta alpine chown -R 10001:0 /app/data
 docker compose -f docker-compose.prod.yml up -d
 ```
 
@@ -109,11 +109,16 @@ A fresh instance gets the right ownership from the start, nothing to do.
 
 ## Persistent data
 
-Data (SQLite database) is stored in a named Docker volume, `excerpta_data`. To back it up:
+Data (SQLite database) lives in a Docker volume, mounted on `/app/data` in the `excerpta` container. To back it up to the current directory:
 
 ```bash
-docker run --rm \
-  -v excerpta_data:/data \
-  -v $(pwd):/backup \
-  alpine tar czf /backup/excerpta-backup.tar.gz /data
+docker stop excerpta
+docker run --rm --volumes-from excerpta \
+  -v "$(pwd)":/backup \
+  alpine tar czf /backup/excerpta-backup.tar.gz -C /app data
+docker start excerpta
 ```
+
+Check that the archive does contain `data/excerpta.db`: `tar tzf excerpta-backup.tar.gz`
+
+> Earlier versions of this page used `-v excerpta_data:/data`. Docker Compose prefixes the volume with the project name (`excerpta_excerpta_data`, for instance), so that command silently produced an empty archive. If you relied on it, make a new backup.

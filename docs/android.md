@@ -14,15 +14,10 @@ The **excerpta-android** app lets you save links directly from the Android share
 
 ## Configuration
 
-1. In Excerpta, go to **Settings → Account**
+1. In Excerpta, go to **Settings → Adding links**
 2. Scan the QR code with the Android app
 
-The QR code encodes the instance URL and the API key. It's also directly available via:
-
-```
-GET /settings/android-qr.png
-X-API-Key: <key>
-```
+The QR code contains the instance URL and the API key. It is only visible once signed in to Excerpta: do not share it.
 
 ## Manual configuration
 
